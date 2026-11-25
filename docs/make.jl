@@ -11,6 +11,8 @@ makedocs(;
         canonical = "https://epiforecasts.github.io/ForecastBaselines.jl",
         edit_link = "main",
         prettyurls = get(ENV, "CI", "false") == "true",
+        # The logo in docs/src/assets carries the package name.
+        sidebar_sitename = false,
     ),
     pages = [
         "Home" => "index.md",
