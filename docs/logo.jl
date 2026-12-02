@@ -132,7 +132,7 @@ function make_logo(p)
                 x_split, flip(last_y), p.ink
             ),
             "</g>",
-            "<text x=\"$(width ÷ 2)\" y=\"1600\" text-anchor=\"middle\" " *
+            "<text x=\"$(width ÷ 2)\" y=\"1520\" text-anchor=\"middle\" " *
                 "font-family=\"Fira Sans, DejaVu Sans, Helvetica, Arial, sans-serif\" " *
                 "font-size=\"112\" font-weight=\"600\" letter-spacing=\"1\" fill=\"$(p.ink)\">" *
                 "Forecast<tspan fill=\"$(p.season_col)\">Baselines</tspan>.jl</text>",
