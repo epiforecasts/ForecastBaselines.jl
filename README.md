@@ -1,4 +1,4 @@
-# ForecastBaselines.jl
+# ForecastBaselines.jl <picture><source media="(prefers-color-scheme: dark)" srcset="docs/src/assets/logo-dark.svg"><img src="docs/src/assets/logo.svg" align="right" height="139" alt="ForecastBaselines.jl logo"></picture>
 
 [![CI](https://github.com/epiforecasts/ForecastBaselines.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/epiforecasts/ForecastBaselines.jl/actions/workflows/CI.yml)
 [![codecov](https://codecov.io/gh/epiforecasts/ForecastBaselines.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/epiforecasts/ForecastBaselines.jl)
