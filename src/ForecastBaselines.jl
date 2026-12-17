@@ -11,6 +11,7 @@ using Optim: Optim, LBFGS, NelderMead, optimize
 using Polynomials: Polynomials
 using Printf: @sprintf
 using Random: Random
+using ScoringRules: crps, interval_score, quantile_score
 using StatsBase: sample, wsample
 
 include("Types.jl")

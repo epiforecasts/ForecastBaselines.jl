@@ -227,6 +227,8 @@ function compute_error(target::Real, truth::Real, error::SignError)
     return sign(target - truth)
 end
 
+# Kept native: PinballError uses 2x scaling, whereas ScoringRules.quantile_score
+# uses 1x scaling on quantile vectors.
 function compute_error(target::Real, truth::Real, error::PinballError)
     return 2 * ifelse(truth < target, (1 - error.alpha) * (target - truth), error.alpha * (truth - target))
 end
@@ -524,13 +526,10 @@ function compute_error(target::ForecastInterval, truth::Real, error::IntervalWid
 end
 
 function compute_error(target::ForecastInterval, truth::Real, error::IntervalScore)
-    out = target.upper .- target.lower
-    alpha = 1 .- target.levels
-    out .+= 2 ./ alpha .* (target.lower .- truth) .* (truth .< target.lower)
-    out .+= 2 ./ alpha .* (truth .- target.upper) .* (truth .> target.upper)
-    return out
+    return interval_score.(target.lower, target.upper, truth, target.levels)
 end
 
+# Kept native: ScoringRules.jl has no interval-based CRPS approximation.
 function compute_error(
         target::ForecastInterval,
         target_median::Union{Real, Nothing},
@@ -779,41 +778,45 @@ Compute trajectory forecast errors.
 
 Evaluates probabilistic forecast accuracy using full trajectory information.
 """
+# Kept native: LogLoss uses exact-match empirical mass with an additive
+# offset, whereas ScoringRules.logs uses a Gaussian KDE without an offset.
 function compute_error(target::Vector{Float64}, truth::Real, error::LogLoss)
     n_trajectories = length(target)
     return -log(mean(target .== truth) + error.offset)
 end
 
-function compute_error(target::Vector{Float64}, truth::Real, error::CRPScore_trajectory)
-    n_trajectories = length(target)
-
-    if error.n_points > 1
-        y_min = minimum(target)
-        y_max = maximum(target)
-        stepsize = (y_max - y_min) / (error.n_points - 1)
-        y_seq = y_min:stepsize:y_max
-    elseif length(error.alpha_seq) > 0
-        alpha = error.alpha_seq
-        y_seq = quantile(target, alpha)
-    else
-        y_seq = sort(unique(target))
-    end
-
-    p = (yy -> mean(target .== yy)).(y_seq)
-    alpha = cumsum(p)
-
+function _crps_cdf_grid(y_seq, alpha, truth::Real)
     out = 0.0
+    truth < y_seq[1] && (out += y_seq[1] - truth)
+    truth > y_seq[end] && (out += truth - y_seq[end])
     for i in 1:(length(y_seq) - 1)
-        if y_seq[i + 1] < truth
-            out += alpha[i] * (y_seq[i + 1] - y_seq[i])
-        elseif y_seq[i] > truth
-            out += (1 - alpha[i]) * (y_seq[i + 1] - y_seq[i])
+        width = y_seq[i + 1] - y_seq[i]
+        if y_seq[i + 1] <= truth
+            out += alpha[i]^2 * width
+        elseif y_seq[i] >= truth
+            out += (1 - alpha[i])^2 * width
         else
-            out += alpha[i] * (truth - y_seq[i])
-            out += (1 - alpha[i]) * (y_seq[i + 1] - truth)
+            out += alpha[i]^2 * (truth - y_seq[i]) +
+                (1 - alpha[i])^2 * (y_seq[i + 1] - truth)
         end
     end
     return out
+end
+
+function compute_error(target::Vector{Float64}, truth::Real, error::CRPScore_trajectory)
+    if error.n_points > 1
+        y_min, y_max = extrema(target)
+        y_seq = range(y_min, y_max, length = error.n_points)
+        alpha = [mean(target .<= yy) for yy in y_seq]
+        return _crps_cdf_grid(y_seq, alpha, truth)
+    elseif !isempty(error.alpha_seq)
+        isempty(target) &&
+            throw(ArgumentError("the ensemble `target` must not be empty"))
+        q = quantile(target, error.alpha_seq)
+        return 2 * quantile_score(error.alpha_seq, q, truth)
+    else
+        return crps(target, truth)
+    end
 end
 
 function compute_error(
