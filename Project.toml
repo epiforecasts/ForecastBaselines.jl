@@ -4,8 +4,13 @@ version = "0.1.0"
 authors = ["ManuelStapper"]
 
 [deps]
+ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
+Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
+ComposableRecurrences = "4e7e49c6-d082-4112-9a58-49588f39a74b"
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+DifferentiationInterface = "a0c0ee7d-e4b9-4e03-894e-1c5f64a51d63"
 Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
+ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 KernelDensity = "5ab0869b-81aa-558d-bb23-cbf5423bbe9b"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
@@ -16,13 +21,22 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 StatsBase = "2913bbd2-ae8a-5f71-8c99-4fb6c76f3a91"
 
 [compat]
+ADTypes = "1"
+Adapt = "4"
 Aqua = "0.8"
+ComposableRecurrences = "0.2"
 Dates = "1"
+DifferentiationInterface = "0.6, 0.7"
 Distributions = "0.25"
 ExplicitImports = "1"
+ForwardDiff = "0.10, 1"
+Functors = "0.5"
+GPUArrays = "11.5.11, 12.0"
+JLArrays = "0.3"
 KernelDensity = "0.6"
 LinearAlgebra = "1"
 Logging = "1"
+Mooncake = "0.5.61"
 Optim = "1.0, 2"
 Polynomials = "3.0, 4.0"
 Printf = "1"
@@ -30,13 +44,17 @@ Random = "1"
 StatsBase = "0.33, 0.34"
 Test = "1"
 TestItemRunner = "1"
-julia = "1.10"
+julia = "1.12"
 
 [extras]
 Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
 ExplicitImports = "7d51a73a-1435-4ff3-83d9-f097790105c7"
+Functors = "d9f16b24-f501-4c13-a1f2-28368ffc5196"
+GPUArrays = "0c68f7d7-f131-5f86-a1c3-88cf8149b2d7"
+JLArrays = "27aeb0d3-9eb9-45fb-866b-73c2ecf80fcb"
+Mooncake = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
-TestItemRunner = "f8b46487-2199-4994-9208-9a1283c18c0a"
+TestItemRunner = "f8b46487-2199-4994-9208-9a12834f0b40"
 
 [targets]
-test = ["Aqua", "ExplicitImports", "Test", "TestItemRunner"]
+test = ["Aqua", "ExplicitImports", "Functors", "GPUArrays", "JLArrays", "Mooncake", "Test", "TestItemRunner"]
