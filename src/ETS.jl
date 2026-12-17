@@ -249,13 +249,19 @@ function ETSθ2par(θ::AbstractVector{T}, model::ETSModel) where {T <: Real}
 end
 
 function ETSpar2θ(par::ETSParameter, model::ETSModel)
-    v = [par.θ.α]
-    !(model.trend isa NTrend) && push!(v, par.θ.β)
-    !(model.season isa NSeason) && push!(v, par.θ.γ)
-    (model.trend isa Union{AdTrend, MdTrend}) && push!(v, par.θ.ϕ)
-    push!(v, par.z0.L)
-    !(model.trend isa NTrend) && push!(v, par.z0.B)
-    return model.season isa NSeason ? v : vcat(v, par.z0.S)
+    T = float(
+        promote_type(
+            typeof(par.θ.α), typeof(par.θ.β), typeof(par.θ.γ), typeof(par.θ.ϕ),
+            typeof(par.z0.L), typeof(par.z0.B), eltype(par.z0.S)
+        )
+    )
+    v = T[T(par.θ.α)]
+    !(model.trend isa NTrend) && push!(v, T(par.θ.β))
+    !(model.season isa NSeason) && push!(v, T(par.θ.γ))
+    (model.trend isa Union{AdTrend, MdTrend}) && push!(v, T(par.θ.ϕ))
+    push!(v, T(par.z0.L))
+    !(model.trend isa NTrend) && push!(v, T(par.z0.B))
+    return model.season isa NSeason ? v : vcat(v, T.(par.z0.S))
 end
 
 @inline _ets_sigmoid(u) = inv(one(u) + exp(-u))
@@ -387,34 +393,36 @@ end
 @inline _ets_gS(::MError, ::ASeason, γ, S, μ, w) = γ * w
 @inline _ets_gS(::MError, ::Mseason, γ, S, μ, w) = γ * S
 
-@inline function _ets_filter_scalar(
-        E::ErrorType, Tr::TrendType, Se::SeasonType, L, B, S, α, β, γ, ϕ, x_t
+@inline function _ets_update_state(
+        E::ErrorType, Tr::TrendType, Se::SeasonType, L, B, S, α, β, γ, ϕ, ϵ
     )
     μ = _ets_mu(Tr, L, B, ϕ)
-    w = _ets_w(Se, μ, S)
-    r = _ets_r(E, w)
-    ϵ = (x_t - w) / r
     fB = _ets_fB(Tr, B, ϕ)
     fS = _ets_fS(Se, S)
+    w = _ets_w(Se, μ, S)
     gL = _ets_gL(E, Se, α, L, B, S, μ, w)
     gB = _ets_gB(E, Tr, Se, β, L, B, S, fB, μ, w)
     gS = _ets_gS(E, Se, γ, S, μ, w)
-    return μ + gL * ϵ, fB + gB * ϵ, fS + gS * ϵ, ϵ, r, w
+    return μ + gL * ϵ, fB + gB * ϵ, fS + gS * ϵ
+end
+
+@inline function _ets_filter_scalar(
+        E::ErrorType, Tr::TrendType, Se::SeasonType, L, B, S, α, β, γ, ϕ, x_t
+    )
+    w = _ets_w(Se, _ets_mu(Tr, L, B, ϕ), S)
+    r = _ets_r(E, w)
+    ϵ = (x_t - w) / r
+    L′, B′, S′ = _ets_update_state(E, Tr, Se, L, B, S, α, β, γ, ϕ, ϵ)
+    return L′, B′, S′, ϵ, r
 end
 
 @inline function _ets_sim_scalar(
         E::ErrorType, Tr::TrendType, Se::SeasonType, L, B, S, α, β, γ, ϕ, ϵ
     )
-    μ = _ets_mu(Tr, L, B, ϕ)
-    w = _ets_w(Se, μ, S)
-    r = _ets_r(E, w)
-    x_hat = w + r * ϵ
-    fB = _ets_fB(Tr, B, ϕ)
-    fS = _ets_fS(Se, S)
-    gL = _ets_gL(E, Se, α, L, B, S, μ, w)
-    gB = _ets_gB(E, Tr, Se, β, L, B, S, fB, μ, w)
-    gS = _ets_gS(E, Se, γ, S, μ, w)
-    return μ + gL * ϵ, fB + gB * ϵ, fS + gS * ϵ, x_hat
+    w = _ets_w(Se, _ets_mu(Tr, L, B, ϕ), S)
+    x_hat = w + _ets_r(E, w) * ϵ
+    L′, B′, S′ = _ets_update_state(E, Tr, Se, L, B, S, α, β, γ, ϕ, ϵ)
+    return L′, B′, S′, x_hat
 end
 
 # ============================================================================
@@ -473,7 +481,7 @@ ComposableRecurrences.init(::ETSStepFilter, θ, history) = (θ.L0, θ.B0)
 @inline function ComposableRecurrences.step(m::ETSStepFilter, θ, v, s)
     L, B = _ets_unpack_LB(m.trend, s)
     S = _ets_unpack_S(m.season, v, zero(L))
-    L′, B′, S′, ϵ, r, _ = _ets_filter_scalar(
+    L′, B′, S′, ϵ, r = _ets_filter_scalar(
         m.error, m.trend, m.season, L, B, S, θ.α, θ.β, θ.γ, θ.ϕ, θ.x
     )
     return _ets_pack_filter_y(m.error, m.trend, m.season, S′, ϵ, r),
@@ -554,14 +562,15 @@ end
 
 function _ets_filter_history(model::ETSModel, S0::AbstractVector{T}) where {T}
     nv = _ets_filter_nv(model.error, model.season)
+    is_host = parent(S0) isa Array
     if model.season isa NSeason
         return nv == 1 ?
-            (S0 isa Array ? T[zero(T)] : fill!(similar(S0, T, 1), zero(T))) :
-            (S0 isa Array ? zeros(T, nv, 1) : fill!(similar(S0, T, nv, 1), zero(T)))
+            (is_host ? T[zero(T)] : fill!(similar(S0, T, 1), zero(T))) :
+            (is_host ? zeros(T, nv, 1) : fill!(similar(S0, T, nv, 1), zero(T)))
     end
     s = model.season.s
-    H = S0 isa Array ? zeros(T, nv, s) : fill!(similar(S0, T, nv, s), zero(T))
-    if S0 isa Array
+    H = is_host ? zeros(T, nv, s) : fill!(similar(S0, T, nv, s), zero(T))
+    if is_host
         @inbounds for j in 1:s
             H[1, j] = S0[s - j + 1]
         end
@@ -579,15 +588,11 @@ function _ets_filter_recurrence(
     k = _ets_1d_kernel(x, s, Tf)
     mod = ETSStepFilter(model.error, model.trend, model.season, α, β, γ, ϕ, L0, B0, TimeVarying(x))
     r = Recurrence(k; modifiers = (mod,))
-    S_vec = if eltype(S0) === Tf
-        S0
-    else
-        Tf.(S0)
-    end
-    if !(x isa Array) && (S_vec isa Array)
-        S_vec = copyto!(similar(x, Tf, length(S_vec)), S_vec)
-    end
+    S_vec = eltype(S0) === Tf ? S0 : Tf.(S0)
     H = _ets_filter_history(model, S_vec)
+    if !(x isa Array) && (H isa Array)
+        H = copyto!(similar(x, Tf, size(H)...), H)
+    end
     return r, H
 end
 
@@ -744,7 +749,7 @@ function ETSFilter(x::AbstractVector{<:Real}, model::ETSModel, par::ETSParameter
     r, H = _ets_filter_recurrence(
         x, model, par.θ.α, par.θ.β, par.θ.γ, par.θ.ϕ, par.z0.L, par.z0.B, par.z0.S
     )
-    out = r(; history = H, stop = Tlen, record = (Resume(), Trace()))
+    out = r(; history = H, stop = Tlen, record = Trace())
     y = out.y
     ϵ = _extract_eps(model, y)
     tr = only(out.trace)
@@ -899,18 +904,21 @@ end
 function _ets_nll_core(x::AbstractVector, model::ETSModel, parVec::AbstractVector)
     α, β, γ, ϕ, L0, B0, S0 = _ets_unpack_vec(parVec, model)
     r, H = _ets_filter_recurrence(x, model, α, β, γ, ϕ, L0, B0, S0)
-    out = r(; history = H, stop = length(x), record = Resume())
-    if model.trend isa MdTrend
+    y = if model.trend isa MdTrend
+        out = r(; history = H, stop = length(x), record = Resume())
         _, B_last = _extract_terminal_LB(model, out.state.states)
         if B_last < zero(B_last)
             return oftype(B_last, 1.0e8) * (one(B_last) - B_last)
         end
+        out.y
+    else
+        r(; history = H, stop = length(x))
     end
-    ϵ = _extract_eps(model, out.y)
+    ϵ = _extract_eps(model, y)
     sse = sum(abs2.(ϵ))
     value = length(x) * log(sse)
     if model.error isa MError
-        rr = _extract_r(model, out.y)
+        rr = _extract_r(model, y)
         value = value + 2 * sum(log.(abs.(rr)))
     end
     return value
@@ -1299,7 +1307,7 @@ function interval_forecast(
     all(horizon .> 0) || throw(ArgumentError("Horizons must be positive"))
     length(horizon) > 0 || throw(ArgumentError("Valid forecast horizons must be provided."))
 
-    rng = isnothing(method.seed) ? Random.default_rng() : Random.Xoshiro(method.seed)
+    rng = _make_rng(method.seed)
 
     model = fitted.model
     par = fitted.par

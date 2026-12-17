@@ -5,11 +5,9 @@ using Adapt: Adapt, adapt
 using ComposableRecurrences: ComposableRecurrences, Convolution, PerStratum, Recurrence,
     Resume, TimeVarying, Trace, Transform, window_sums
 using Dates: Dates, Date, DatePeriod, DateTime, Time, TimePeriod, TimeType, Week
-using DifferentiationInterface: DifferentiationInterface, prepare_gradient,
-    value_and_gradient
+using DifferentiationInterface: prepare_gradient, value_and_gradient
 using Distributions: Distributions, ContinuousUnivariateDistribution, Distribution,
-    Gamma, NegativeBinomial, Normal, Poisson, TDist, Uniform, logpdf, mean, median,
-    quantile, std, truncated, var
+    Gamma, Normal, TDist, Uniform, mean, median, quantile, std, truncated, var
 import ForwardDiff
 using KernelDensity: KernelDensity, kde
 using LinearAlgebra: LinearAlgebra

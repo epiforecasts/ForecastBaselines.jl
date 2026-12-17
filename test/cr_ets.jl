@@ -111,56 +111,59 @@ end
 
 @testitem "ETS State1D JLArrays GPU-array smoke test" tags = [:models, :ets, :cr, :gpu] begin
     using Adapt: adapt
-    using ComposableRecurrences: Recurrence, TimeVarying, PerStratum, convert_floats
+    using ComposableRecurrences: convert_floats
     using Functors: Functors
     using GPUArrays: GPUArrays
     using JLArrays: JLArray
     using Random: MersenneTwister
 
     GPUArrays.allowscalar(false)
+    try
+        for (e, tr, se, s_val) in (
+                ("A", "N", "N", 1),
+                ("A", "A", "A", 12),
+                ("M", "Ad", "M", 12),
+            )
+            x = Float32[50.0 + 0.15 * t + 8.0 * sin(2π * t / max(s_val, 2)) for t in 1:60]
+            model = ETSModel(error = e, trend = tr, season = se, s = s_val)
+            par0 = ForecastBaselines.getInitial(Float64.(x), model)
+            L0 = Float32(par0.z0.L)
+            B0 = Float32(par0.z0.B)
+            S0 = Float32.(par0.z0.S)
+            α, β, γ, ϕ = 0.25f0, 0.08f0, 0.12f0, 0.92f0
 
-    for (e, tr, se, s_val) in (
-            ("A", "N", "N", 1),
-            ("A", "A", "A", 12),
-            ("M", "Ad", "M", 12),
-        )
-        x = Float32[50.0 + 0.15 * t + 8.0 * sin(2π * t / max(s_val, 2)) for t in 1:60]
-        model = ETSModel(error = e, trend = tr, season = se, s = s_val)
-        par0 = ForecastBaselines.getInitial(Float64.(x), model)
-        L0 = Float32(par0.z0.L)
-        B0 = Float32(par0.z0.B)
-        S0 = Float32.(par0.z0.S)
-        α, β, γ, ϕ = 0.25f0, 0.08f0, 0.12f0, 0.92f0
+            # Filter on CPU vs JLArray
+            r_cpu, H_cpu = ForecastBaselines._ets_filter_recurrence(
+                x, model, α, β, γ, ϕ, L0, B0, S0
+            )
+            y_cpu = r_cpu(; history = H_cpu, stop = length(x))
 
-        # Filter on CPU vs JLArray
-        r_cpu, H_cpu = ForecastBaselines._ets_filter_recurrence(
-            x, model, α, β, γ, ϕ, L0, B0, S0
-        )
-        y_cpu = r_cpu(; history = H_cpu, stop = length(x))
+            r_jl = adapt(JLArray, convert_floats(Float32, r_cpu))
+            H_jl = JLArray(H_cpu)
+            y_jl = r_jl(; history = H_jl, stop = length(x))
+            @testset "filter $e,$tr,$se s=$s_val" begin
+                @test y_jl isa JLArray
+                @test Array(y_jl) ≈ y_cpu rtol = 1.0f-5
+            end
 
-        r_jl = adapt(JLArray, convert_floats(Float32, r_cpu))
-        H_jl = JLArray(H_cpu)
-        y_jl = r_jl(; history = H_jl, stop = length(x))
-        @testset "filter $e,$tr,$se s=$s_val" begin
-            @test y_jl isa JLArray
-            @test Array(y_jl) ≈ y_cpu rtol = 1.0f-5
+            # Batched trajectories on CPU vs JLArray
+            B = 32
+            h = 8
+            rng = MersenneTwister(7)
+            E_cpu = 0.05f0 .* randn(rng, B, h)
+            r_sim_cpu, H_sim_cpu = ForecastBaselines._ets_sim_recurrence(
+                model, α, β, γ, ϕ, L0, B0, S0, E_cpu
+            )
+            ys_cpu = r_sim_cpu(; history = H_sim_cpu, stop = h)
+
+            r_sim_jl = adapt(JLArray, convert_floats(Float32, r_sim_cpu))
+            ys_jl = r_sim_jl(; history = JLArray(H_sim_cpu), stop = h)
+            @testset "sim $e,$tr,$se s=$s_val" begin
+                @test ys_jl isa JLArray
+                @test Array(ys_jl) ≈ ys_cpu rtol = 1.0f-5
+            end
         end
-
-        # Batched trajectories on CPU vs JLArray
-        B = 32
-        h = 8
-        rng = MersenneTwister(7)
-        E_cpu = 0.05f0 .* randn(rng, B, h)
-        r_sim_cpu, H_sim_cpu = ForecastBaselines._ets_sim_recurrence(
-            model, α, β, γ, ϕ, L0, B0, S0, E_cpu
-        )
-        ys_cpu = r_sim_cpu(; history = H_sim_cpu, stop = h)
-
-        r_sim_jl = adapt(JLArray, convert_floats(Float32, r_sim_cpu))
-        ys_jl = r_sim_jl(; history = JLArray(H_sim_cpu), stop = h)
-        @testset "sim $e,$tr,$se s=$s_val" begin
-            @test ys_jl isa JLArray
-            @test Array(ys_jl) ≈ ys_cpu rtol = 1.0f-5
-        end
+    finally
+        GPUArrays.allowscalar(true)
     end
 end

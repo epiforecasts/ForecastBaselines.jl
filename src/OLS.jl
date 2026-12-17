@@ -388,28 +388,21 @@ function interval_forecast(
     h_max = maximum(horizon)
     first_from = maximum([fc_point[1], 0.0])
 
-    if method.positivity_correction in (:truncate, :zero_clip)
+    if method.positivity_correction == :truncate
         trajectories = zeros(method.n_trajectories, h_max)
         trajectories[:, 1] = [
-            makeStep(rng, first_from, d_error, method.positivity_correction == :truncate)
+            makeStep(rng, first_from, d_error, true)
                 for _ in 1:method.n_trajectories
         ]
-        if method.positivity_correction == :zero_clip
-            trajectories[trajectories[:, 1] .< 0, 1] .= 0.0
-        end
-
         for h in 2:h_max
             trajectories[:, h] = [
-                makeStep(rng, from, d_error, method.positivity_correction == :truncate)
+                makeStep(rng, from, d_error, true)
                     for from in trajectories[:, h - 1]
             ]
-            if method.positivity_correction == :zero_clip
-                trajectories[trajectories[:, h] .< 0, h] .= 0.0
-            end
         end
     else
         E = rand(rng, d_error, method.n_trajectories, h_max)
-        trajectories = _stepwise_rw(first_from, E; zero_floor = false)
+        trajectories = _stepwise_rw(first_from, E; zero_floor = method.positivity_correction == :zero_clip)
     end
 
     if method.positivity_correction in [:zero_floor, :post_clip]

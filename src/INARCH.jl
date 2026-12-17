@@ -160,18 +160,18 @@ function _inarch_intensity(
     )
     T_len = length(x)
     p = length(α)
-    seas = if s == 0 || k == 0
-        T_el = float(promote_type(typeof(β0), eltype(α), eltype(γ), eltype(x)))
-        fill!(similar(x, T_el, T_len), one(T_el))
-    else
-        _inarch_seas(γ, 1:T_len, s, k)
+    if s == 0 || k == 0
+        if p == 0
+            T_el = float(promote_type(typeof(β0), eltype(α), eltype(x)))
+            return fill!(similar(x, T_el, T_len), T_el(β0))
+        end
+        T_x = float(promote_type(eltype(α), eltype(x)))
+        x_in = eltype(x) === T_x ? x : T_x.(x)
+        return Convolution(α; lags = 1:p)(x_in; add = β0)[(p + 1):T_len]
     end
+    seas = _inarch_seas(γ, 1:T_len, s, k)
     xScl = x ./ seas
-    λ_full = if p > 0
-        Convolution(α; lags = 1:p)(xScl; add = β0) .* seas
-    else
-        β0 .* seas
-    end
+    λ_full = p > 0 ? Convolution(α; lags = 1:p)(xScl; add = β0) .* seas : β0 .* seas
     return λ_full[(p + 1):T_len]
 end
 
@@ -373,13 +373,19 @@ function point_forecast(
     γ = fitted.par.γ
     hMax = maximum(horizon)
 
-    seas_all = if s == 0 || k == 0
-        T_el = float(promote_type(typeof(β0), eltype(α), eltype(γ)))
-        fill!(similar(α, T_el, hMax + p), one(T_el))
-    else
-        _inarch_seas(γ, (T + 1 - p):(T + hMax), s, k)
+    if s == 0 || k == 0
+        T_el = float(promote_type(typeof(β0), eltype(α), eltype(x)))
+        fc_point = if p > 0
+            xOld = x[(T - p + 1):T]
+            xOld_f = eltype(xOld) === T_el ? xOld : T_el.(xOld)
+            Recurrence(α)(; history = xOld_f, add = fill!(similar(α, T_el, hMax), T_el(β0)))
+        else
+            fill!(similar(α, T_el, hMax), T_el(β0))
+        end
+        return fc_point[horizon]
     end
 
+    seas_all = _inarch_seas(γ, (T + 1 - p):(T + hMax), s, k)
     fc_scaled = if p > 0
         xOld = x[(T - p + 1):T] ./ seas_all[1:p]
         add_vec = fill!(similar(xOld, hMax), β0)

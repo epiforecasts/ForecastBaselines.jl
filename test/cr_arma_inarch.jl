@@ -98,21 +98,20 @@ end
 end
 
 @testitem "ARMA AD parity (ForwardDiff vs Mooncake) and JLArrays smoke" setup = [TestData] tags = [:models, :arma, :cr, :ad, :gpu] begin
-    using ForecastBaselines: _arma_nll, _arma_unpack_stable, ARMAtoMA
+    using ForecastBaselines: _arma_nll, _arma_unpack, ARMAtoMA
     using DifferentiationInterface: gradient
     using ADTypes: AutoForwardDiff, AutoMooncake
     using ForwardDiff
     using Mooncake
     using JLArrays: JLArray
     using GPUArrays: GPUArrays
-    using Adapt: adapt
 
     m_seas = ARMAModel(p = 2, q = 1, s = 12)
     x200 = seasonal_data[1:200]
     u0 = [0.3, -0.2, 0.25, 10.0, 1.5, -0.2, log(0.4)]
 
     function nll_obj(u)
-        α, β, μ, σ² = _arma_unpack_stable(u, m_seas)
+        α, β, μ, σ² = _arma_unpack(u, m_seas, true)
         return _arma_nll(x200, m_seas, α, β, μ, σ²)
     end
 
@@ -122,7 +121,7 @@ end
 
     # Point forecast differentiability
     function pf_obj(u)
-        α, β, μ, _ = _arma_unpack_stable(u, m_seas)
+        α, β, μ, _ = _arma_unpack(u, m_seas, true)
         fitted = ARMAFitted(x200, m_seas, ARMAParameter(α, β, μ, one(eltype(u))), ARMAEstimationSetting())
         return sum(point_forecast(fitted, 1:6))
     end
@@ -172,7 +171,6 @@ end
     using Mooncake
     using JLArrays: JLArray
     using GPUArrays: GPUArrays
-    using Adapt: adapt
     using Random
 
     # Exact seasonal intensity check (seas multiplies β0 as well as lag sum)

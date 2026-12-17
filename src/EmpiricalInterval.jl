@@ -1,3 +1,22 @@
+_make_rng(seed::Nothing) = Random.default_rng()
+_make_rng(seed::Integer) = MersenneTwister(seed)
+
+# Zero-field ReLU used by parameterless `Transform(_relu)` in stepwise recurrences.
+_relu(v) = max(v, zero(v))
+
+function _stepwise_rw(x0::Real, E::AbstractMatrix; zero_floor::Bool = false)
+    T = eltype(E)
+    N = size(E, 1)
+    hist = fill!(similar(E, T, N, 1), T(x0))
+    kern = fill!(similar(E, T, 1), one(T))
+    r = if zero_floor
+        Recurrence(kern; modifiers = (Transform(_relu),))
+    else
+        Recurrence(kern)
+    end
+    return r(; history = hist, add = E)
+end
+
 """
     make_step(d::ContinuousUnivariateDistribution, from::Float64, truncate::Bool, clip::Bool) -> Float64
     make_step(d::Vector{Float64}, from::Float64, truncate::Bool, clip::Bool) -> Float64
@@ -20,25 +39,6 @@ Generate next step in trajectory simulation with positivity corrections.
 
 Used internally by `interval_forecast` for trajectory-based prediction intervals.
 """
-_make_rng(seed::Nothing) = Random.default_rng()
-_make_rng(seed::Integer) = MersenneTwister(seed)
-
-# Zero-field ReLU used by parameterless `Transform(_relu)` in stepwise recurrences.
-_relu(v) = max(v, zero(v))
-
-function _stepwise_rw(x0::Real, E::AbstractMatrix; zero_floor::Bool = false)
-    T = eltype(E)
-    N = size(E, 1)
-    hist = fill!(similar(E, T, N, 1), T(x0))
-    kern = fill!(similar(E, T, 1), one(T))
-    r = if zero_floor
-        Recurrence(kern; modifiers = (Transform(_relu),))
-    else
-        Recurrence(kern)
-    end
-    return r(; history = hist, add = E)
-end
-
 function make_step(
         rng::AbstractRNG, d::ContinuousUnivariateDistribution,
         from::Float64, truncate::Bool, clip::Bool

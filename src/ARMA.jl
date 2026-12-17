@@ -409,12 +409,12 @@ function _arma_unpack(u::AbstractVector, model::ARMAModel, stable::Bool)
     q = model.q
     μDim = model.μDim
     El = float(eltype(u))
-    u_ar = view(u, 1:p)
-    u_ma = view(u, (p + 1):(p + q))
+    u_ar = u[1:p]
+    u_ma = u[(p + 1):(p + q)]
     α = p > 0 ? (stable ? _pacf_to_ar(u_ar) : u_ar) : El[]
     # Invertibility of 1 + ∑ β_j z^j matches stationarity of 1 - ∑ (-β_j) z^j.
     β = q > 0 ? (stable ? -_pacf_to_ar(u_ma) : u_ma) : El[]
-    μ = μDim > 0 ? view(u, (p + q + 1):(p + q + μDim)) : El[]
+    μ = μDim > 0 ? u[(p + q + 1):(p + q + μDim)] : El[]
     σ² = exp(u[end]) + El(1.0e-12)
     return α, β, μ, σ²
 end
@@ -489,7 +489,7 @@ function fit_baseline(
     result = _optimise_ad(obj, u0)
 
     α, β, μ, σ² = _arma_unpack(result.minimizer, model, stable)
-    estPar = ARMAParameter(collect(α), collect(β), collect(μ), σ²)
+    estPar = ARMAParameter(α, β, μ, σ²)
     return ARMAFitted(xf, model, estPar, setting, temporal_info, optimisation_info(result, "ARMA"))
 end
 

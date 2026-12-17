@@ -38,19 +38,25 @@ function _lbfgs_ad(
     )
     backend = AutoForwardDiff()
     p = isnothing(prep) ? prepare_gradient(obj, backend, u0) : prep
-    function f_obj(u)
-        val = obj(u)
-        return isfinite(val) ? val : 1.0e8
-    end
-    function g_obj!(G, u)
-        val, grad = value_and_gradient(obj, p, backend, u)
-        if isfinite(val) && all(isfinite, grad)
-            copyto!(G, grad)
-        else
-            fill!(G, 0.0)
+    cache_u = similar(u0)
+    fill!(cache_u, NaN)
+    cache_val = Ref(0.0)
+    cache_g = similar(u0)
+    function _eval!(u)
+        if u != cache_u
+            copyto!(cache_u, u)
+            val, grad = value_and_gradient(obj, p, backend, u)
+            cache_val[] = (isfinite(val) || val == -Inf) ? Float64(val) : 1.0e8
+            if isfinite(val) && all(isfinite, grad)
+                copyto!(cache_g, grad)
+            else
+                fill!(cache_g, 0.0)
+            end
         end
-        return G
+        return nothing
     end
+    f_obj(u) = (_eval!(u); cache_val[])
+    g_obj!(G, u) = (_eval!(u); copyto!(G, cache_g); G)
     return try
         optimize(
             f_obj, g_obj!, u0, LBFGS(),
