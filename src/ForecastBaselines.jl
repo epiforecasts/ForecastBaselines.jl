@@ -10,7 +10,7 @@ using DifferentiationInterface: DifferentiationInterface, prepare_gradient,
 using Distributions: Distributions, ContinuousUnivariateDistribution, Distribution,
     Gamma, NegativeBinomial, Normal, Poisson, TDist, Uniform, logpdf, mean, median,
     quantile, std, truncated, var
-import ForwardDiff
+using ForwardDiff: ForwardDiff
 using KernelDensity: KernelDensity, kde
 using LinearAlgebra: LinearAlgebra
 using Logging: Logging

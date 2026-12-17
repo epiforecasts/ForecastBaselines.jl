@@ -177,17 +177,48 @@ function _inarch_intensity(
     return λ_full[(p + 1):T_len]
 end
 
+@inline function _inarch_loggamma_core(z::T) where {T <: Real}
+    Tf = float(T)
+    zm1 = Tf(z) - one(Tf)
+    x = Tf(0.99999999999980993) +
+        Tf(676.5203681218851) / (zm1 + Tf(1)) +
+        Tf(-1259.1392167224028) / (zm1 + Tf(2)) +
+        Tf(771.32342877765313) / (zm1 + Tf(3)) +
+        Tf(-176.61502916214059) / (zm1 + Tf(4)) +
+        Tf(12.507343278686905) / (zm1 + Tf(5)) +
+        Tf(-0.13857109526572012) / (zm1 + Tf(6)) +
+        Tf(9.9843695780195716e-6) / (zm1 + Tf(7)) +
+        Tf(1.5056327351493116e-7) / (zm1 + Tf(8))
+    t = zm1 + Tf(7.5)
+    return Tf(0.9189385332046727) + (zm1 + Tf(0.5)) * log(t) - t + log(x)
+end
+
+@inline function _inarch_loggamma(z::T) where {T <: Real}
+    Tf = float(T)
+    zf = Tf(z)
+    return zf < Tf(0.5) ? _inarch_loggamma_core(zf + one(Tf)) - log(zf) : _inarch_loggamma_core(zf)
+end
+
+# Explicit arithmetic NLL avoids Distributions struct broadcasting that drops tangents
+# under Mooncake on device arrays.
 function _inarch_nll(
         β0::Real, α::AbstractVector, ϕ::Real, γ::AbstractVector,
         x::AbstractVector, model::INARCHModel
     )
     λ = _inarch_intensity(β0, α, γ, x, model.s, model.k)
-    x_sub = x[(model.p + 1):end]
+    El_x = typeof(float(ForwardDiff.value(zero(eltype(λ)))))
+    x_sub = eltype(x) === El_x ? x[(model.p + 1):end] : El_x.(x[(model.p + 1):end])
     if model.nb
-        pp = ϕ ./ (ϕ .+ λ)
-        return -sum(logpdf.(NegativeBinomial.(ϕ, pp), x_sub))
+        ϕ_t = float(ϕ)
+        return -sum(
+            _inarch_loggamma.(x_sub .+ ϕ_t) .-
+                _inarch_loggamma(ϕ_t) .-
+                _inarch_loggamma.(x_sub .+ one(El_x)) .+
+                ϕ_t .* log.(ϕ_t ./ (ϕ_t .+ λ)) .+
+                x_sub .* log.(λ ./ (ϕ_t .+ λ))
+        )
     else
-        return -sum(logpdf.(Poisson.(λ), x_sub))
+        return sum(λ .- x_sub .* log.(λ) .+ _inarch_loggamma.(x_sub .+ one(El_x)))
     end
 end
 

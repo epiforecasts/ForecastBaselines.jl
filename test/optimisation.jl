@@ -22,7 +22,11 @@
 end
 
 @testitem "A fit that stops without converging warns" setup = [TestData] tags = [:optimisation] begin
-    @test_logs (:warn, r"without converging") fit_baseline(stationary_data, ARMAModel(p = 3, q = 3))
+    using Optim: NelderMead, Options, optimize
+    # Smooth unconstrained PACF + L-BFGS converges cleanly on ARMA(3, 3).
+    @test has_converged(fit_baseline(stationary_data, ARMAModel(p = 3, q = 3))) === true
+    unconverged = optimize(u -> sum(abs2, u .- 10.0), zeros(4), NelderMead(), Options(iterations = 1))
+    @test_logs (:warn, r"without converging") ForecastBaselines.optimisation_info(unconverged, "TestARMA")
     @test_logs fit_baseline(seasonal_data, ETSModel())
 end
 

@@ -502,6 +502,10 @@ function fit_baseline(
     if isnothing(setting)
         setting = ARMAEstimationSetting()
     end
+    M = max(model.p, model.q)
+    length(x) > M || throw(
+        ArgumentError("Input series length ($(length(x))) must exceed max(p, q) = $M")
+    )
 
     xf = eltype(x) <: AbstractFloat ? x : float.(x)
     T = length(xf)
@@ -715,7 +719,8 @@ function interval_forecast(
     corr = method.positivity_correction
 
     if corr in (:none, :post_clip)
-        E = σ > 0 ? randn(rng, El, N, hMax) .* σ : zeros(El, N, hMax)
+        E_host = σ > 0 ? randn(rng, El, N, hMax) .* σ : zeros(El, N, hMax)
+        E = fitted.x isa Vector ? E_host : copyto!(similar(fitted.x, El, N, hMax), E_host)
         ma = if q > 0
             ma_one = fill!(similar(β, 1), one(eltype(β)))
             h_e = repeat(reshape(ϵ[(T - q + 1):T], 1, q), N, 1)
@@ -735,7 +740,8 @@ function interval_forecast(
         end
     elseif corr == :zero_floor && q == 0
         # For AR(p), x_t = max(∑ α_i x_{t-i} + (m_t - ∑ α_i m_{t-i} + e_t), 0).
-        E = σ > 0 ? randn(rng, El, N, hMax) .* σ : zeros(El, N, hMax)
+        E_host = σ > 0 ? randn(rng, El, N, hMax) .* σ : zeros(El, N, hMax)
+        E = fitted.x isa Vector ? E_host : copyto!(similar(fitted.x, El, N, hMax), E_host)
         if p > 0
             ar_one = fill!(similar(α, 1), one(eltype(α)))
             m_drift = Convolution(vcat(ar_one, -α))(m_all)[(p + 1):end]
@@ -784,6 +790,7 @@ function interval_forecast(
     end
 
     trajectories = trajectories[:, horizon]
+    traj_q = trajectories isa Array ? trajectories : Array(trajectories)
 
     fc_intervals = Vector{ForecastInterval}(undef, length(horizon))
     fc_median = include_median ? zeros(length(horizon)) : nothing
@@ -792,7 +799,7 @@ function interval_forecast(
     end
 
     for i in eachindex(horizon)
-        all_quantiles = [quantile(trajectories[:, i], q) for q in alpha]
+        all_quantiles = [quantile(view(traj_q, :, i), q) for q in alpha]
         ls = reverse(all_quantiles[alpha .< 0.5])
         us = all_quantiles[alpha .> 0.5]
         fc_intervals[i] = ForecastInterval(ls, us, levels[levels .> 0])

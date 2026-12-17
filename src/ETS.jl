@@ -753,24 +753,23 @@ end
     return (S′, x_hat), (L′, B′)
 end
 
-# 1D lag-s kernel [0, ..., 0, 1] matching the seasonal ring delay
-function _ets_1d_kernel(s::Int, ::Type{T}) where {T}
-    s == 1 && return T[one(T)]
-    k = zeros(T, s)
-    k[s] = one(T)
-    return k
+# 1D lag-s kernel [0, ..., 0, 1] matching the seasonal ring delay on `like`'s device
+function _ets_1d_kernel(like::AbstractArray, s::Int, ::Type{T}) where {T}
+    k_host = zeros(T, s)
+    k_host[s] = one(T)
+    return like isa Array ? k_host : copyto!(similar(like, T, s), k_host)
 end
 
 function _ets_filter_history(
         ::ETSModel{AError, <:TrendType, NSeason}, S0::AbstractVector{T}
     ) where {T}
-    return T[zero(T)]
+    return S0 isa Array ? T[zero(T)] : fill!(similar(S0, T, 1), zero(T))
 end
 
 function _ets_filter_history(
         ::ETSModel{MError, <:TrendType, NSeason}, S0::AbstractVector{T}
     ) where {T}
-    return zeros(T, 2, 1)
+    return S0 isa Array ? zeros(T, 2, 1) : fill!(similar(S0, T, 2, 1), zero(T))
 end
 
 function _ets_filter_history(
@@ -778,10 +777,15 @@ function _ets_filter_history(
         S0::AbstractVector{T}
     ) where {T}
     s = model.season.s
-    H = zeros(T, 2, s)
-    @inbounds for j in 1:s
-        H[1, j] = S0[s - j + 1]
+    if S0 isa Array
+        H = zeros(T, 2, s)
+        @inbounds for j in 1:s
+            H[1, j] = S0[s - j + 1]
+        end
+        return H
     end
+    H = fill!(similar(S0, T, 2, s), zero(T))
+    copyto!(view(H, 1, :), S0[s:-1:1])
     return H
 end
 
@@ -790,10 +794,15 @@ function _ets_filter_history(
         S0::AbstractVector{T}
     ) where {T}
     s = model.season.s
-    H = zeros(T, 3, s)
-    @inbounds for j in 1:s
-        H[1, j] = S0[s - j + 1]
+    if S0 isa Array
+        H = zeros(T, 3, s)
+        @inbounds for j in 1:s
+            H[1, j] = S0[s - j + 1]
+        end
+        return H
     end
+    H = fill!(similar(S0, T, 3, s), zero(T))
+    copyto!(view(H, 1, :), S0[s:-1:1])
     return H
 end
 
@@ -802,10 +811,17 @@ function _ets_filter_recurrence(
     )
     s = _ets_season_period(model)
     Tf = float(promote_type(eltype(x), typeof(α), typeof(β), typeof(γ), typeof(ϕ), typeof(L0), typeof(B0), eltype(S0)))
-    k = _ets_1d_kernel(s, Tf)
+    k = _ets_1d_kernel(x, s, Tf)
     mod = ETSStepFilter(model.error, model.trend, model.season, α, β, γ, ϕ, L0, B0, TimeVarying(x))
     r = Recurrence(k; modifiers = (mod,))
-    S_vec = eltype(S0) === Tf ? S0 : Tf.(S0)
+    S_vec = if eltype(S0) === Tf
+        S0
+    else
+        Tf.(S0)
+    end
+    if !(x isa Array) && (S_vec isa Array)
+        S_vec = copyto!(similar(x, Tf, length(S_vec)), S_vec)
+    end
     H = _ets_filter_history(model, S_vec)
     return r, H
 end
@@ -813,7 +829,10 @@ end
 function _ets_sim_history(
         ::ETSModel{<:ErrorType, <:TrendType, NSeason}, S0::AbstractVector{T}, B::Int
     ) where {T}
-    return B == 1 ? T[zero(T)] : zeros(T, B, 1)
+    if S0 isa Array
+        return B == 1 ? T[zero(T)] : zeros(T, B, 1)
+    end
+    return B == 1 ? fill!(similar(S0, T, 1), zero(T)) : fill!(similar(S0, T, B, 1), zero(T))
 end
 
 function _ets_sim_history(
@@ -821,13 +840,19 @@ function _ets_sim_history(
         S0::AbstractVector{T}, B::Int
     ) where {T}
     s = model.season.s
-    H = zeros(T, 2 * B, s)
-    @inbounds for j in 1:s
-        val = S0[s - j + 1]
-        for g in 1:B
-            H[g, j] = val
+    if S0 isa Array
+        H = zeros(T, 2 * B, s)
+        @inbounds for j in 1:s
+            val = S0[s - j + 1]
+            for g in 1:B
+                H[g, j] = val
+            end
         end
+        return H
     end
+    H = fill!(similar(S0, T, 2 * B, s), zero(T))
+    S_rev = reshape(S0[s:-1:1], 1, s)
+    H[1:B, :] .= S_rev
     return H
 end
 
@@ -836,12 +861,16 @@ function _ets_sim_recurrence(
     )
     s = _ets_season_period(model)
     Tf = float(promote_type(typeof(α), typeof(β), typeof(γ), typeof(ϕ), typeof(L0), typeof(B0), eltype(S0), eltype(E_in)))
-    k = _ets_1d_kernel(s, Tf)
+    like = E_in isa AbstractArray ? E_in : S0
+    k = _ets_1d_kernel(like, s, Tf)
     B = E_in isa AbstractMatrix ? size(E_in, 1) : 1
     ϵ_param = E_in isa AbstractMatrix ? TimeVarying(PerStratum(E_in)) : E_in
     mod = ETSStepSim(model.error, model.trend, model.season, α, β, γ, ϕ, L0, B0, ϵ_param)
     r = Recurrence(k; modifiers = (mod,))
     S_vec = eltype(S0) === Tf ? S0 : Tf.(S0)
+    if !(like isa Array) && (S_vec isa Array)
+        S_vec = copyto!(similar(like, Tf, length(S_vec)), S_vec)
+    end
     H = _ets_sim_history(model, S_vec, B)
     return r, H
 end
@@ -883,15 +912,25 @@ end
 @inline _extract_r(::ETSModel{MError, <:TrendType, NSeason}, y) = y[2, :]
 @inline _extract_r(::ETSModel{MError, <:TrendType, <:Union{ASeason, Mseason}}, y) = y[3, :]
 
-@inline _extract_terminal_LB(::ETSModel{<:ErrorType, NTrend}, states) = (states[1][1], zero(states[1][1]))
-@inline _extract_terminal_LB(::ETSModel, states) = (states[1][1], states[1][2])
+@inline function _extract_terminal_LB(::ETSModel{<:ErrorType, NTrend}, states)
+    s1 = states[1]
+    L_T = s1 isa AbstractArray && !(s1 isa Array) ? Array(s1)[1] : s1[1]
+    return (L_T, zero(L_T))
+end
+
+@inline function _extract_terminal_LB(::ETSModel, states)
+    s1 = states[1]
+    s_host = s1 isa AbstractArray && !(s1 isa Array) ? Array(s1) : s1
+    return (s_host[1], s_host[2])
+end
 
 function _extract_terminal_state(
         model::ETSModel{<:ErrorType, <:TrendType, NSeason}, par::ETSParameter, state
     )
     L_T, B_T = _extract_terminal_LB(model, state.states)
     T = promote_type(typeof(L_T), typeof(B_T))
-    return ETSSpace(L_T, B_T, T[zero(T)])
+    S_T = par.z0.S isa Array ? T[zero(T)] : fill!(similar(par.z0.S, T, 1), zero(T))
+    return ETSSpace(L_T, B_T, S_T)
 end
 
 function _extract_terminal_state(
@@ -1368,10 +1407,11 @@ function _ets_simulate_batched(
     Tf = float(promote_type(typeof(z_last.L), typeof(σ)))
     # Draw trajectory by trajectory so a seeded call gives the same noise as
     # simulating each path in turn.
-    Emat = Matrix{Tf}(undef, n_traj, hMax)
+    Emat_host = Matrix{Tf}(undef, n_traj, hMax)
     @inbounds for i in 1:n_traj, hh in 1:hMax
-        Emat[i, hh] = Tf(σ) * randn(rng, Tf)
+        Emat_host[i, hh] = Tf(σ) * randn(rng, Tf)
     end
+    Emat = z_last.S isa Array ? Emat_host : copyto!(similar(z_last.S, Tf, n_traj, hMax), Emat_host)
     r, H = _ets_sim_recurrence(
         model, par.θ.α, par.θ.β, par.θ.γ, par.θ.ϕ,
         z_last.L, z_last.B, z_last.S, Emat
@@ -1430,7 +1470,8 @@ function interval_forecast(
     par = fitted.par
     hMax = maximum(horizon)
     z_last, ϵ_hist = _ets_filter_terminal(fitted.x, model, par)
-    σ = std(ϵ_hist) + 0.01
+    σ_est = std(ϵ_hist)
+    σ = σ_est + oftype(σ_est, 0.01)
 
     # Deterministic point forecasts from the terminal filtered state
     r_pt, H_pt = _ets_sim_recurrence(
@@ -1456,13 +1497,14 @@ function interval_forecast(
     end
 
     trajectories = trajectories_all[:, horizon]
+    traj_q = trajectories isa Array ? trajectories : Array(trajectories)
 
     fc_intervals = Vector{ForecastInterval}(undef, length(horizon))
     fc_median = include_median ? zeros(length(horizon)) : nothing
     i_median = include_median ? findfirst(alpha .== 0.5) : nothing
 
     for i in 1:length(horizon)
-        all_quantiles = [quantile(view(trajectories, :, i), q) for q in alpha]
+        all_quantiles = [quantile(view(traj_q, :, i), q) for q in alpha]
         ls = reverse(all_quantiles[alpha .< 0.5])
         us = all_quantiles[alpha .> 0.5]
         fc_intervals[i] = ForecastInterval(ls, us, levels[levels .> 0])
