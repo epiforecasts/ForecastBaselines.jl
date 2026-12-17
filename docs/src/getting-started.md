@@ -66,7 +66,7 @@ Calling it as `ForecastBaselines.transform` avoids a clash with `transform` from
 
 ## Comparing models
 
-To compare models, forecast from several points in the past and score each forecast against what was observed afterwards. [`add_truth`](@ref) attaches the observed values to a forecast, and [`score`](@ref) averages a scoring rule over a collection of forecasts.
+To compare models, forecast from several points in the past and score each forecast against what was observed afterwards. [`add_truth`](@ref) attaches the observed values to a forecast. ForecastBaselines.jl does not score forecasts itself; this example uses [ScoringRules.jl](https://github.com/EpiAware/ScoringRules.jl).
 
 ```@example guide
 models = [
@@ -88,13 +88,29 @@ forecasts = Dict(
         ]
         for (name, model) in models
 )
-[(name, round(score(forecasts[name], MAE()); digits = 2), round(score(forecasts[name], WIS()); digits = 2)) for (name, _) in models]
+nothing # hide
 ```
 
-The mean absolute error ([`MAE`](@ref)) scores the point forecasts and the weighted interval score ([`WIS`](@ref)) the intervals; lower is better for both. ETS, the only one of the three models with a seasonal component, does best on both.
-
-[`CvM_divergence`](@ref) measures how far the forecasts are from being calibrated, that is how far the observations are from being spread across the forecast distributions as often as the distributions imply. It is zero for perfectly calibrated forecasts.
+Each forecast holds one [`ForecastInterval`](@ref) per horizon, with the bounds for every level. The function below averages, over all forecasts and horizons, the absolute error of the point forecast, the interval score of the 80% interval and how often that interval contains the observation.
 
 ```@example guide
-[(name, round(CvM_divergence(forecasts[name]); digits = 3)) for (name, _) in models]
+using ScoringRules: interval_score
+
+function evaluate(forecasts; level = 0.8)
+    abs_error, int_score, covered = Float64[], Float64[], Bool[]
+    for fc in forecasts, h in eachindex(fc.horizon)
+        interval = fc.intervals[h]
+        k = findfirst(==(level), interval.levels)
+        lower, upper, obs = interval.lower[k], interval.upper[k], fc.truth[h]
+        push!(abs_error, abs(fc.mean[h] - obs))
+        push!(int_score, interval_score(lower, upper, obs, level))
+        push!(covered, lower <= obs <= upper)
+    end
+    average(x) = round(sum(x) / length(x); digits = 2)
+    return (mae = average(abs_error), interval_score = average(int_score), coverage = average(covered))
+end
+
+[name => evaluate(forecasts[name]) for (name, _) in models]
 ```
+
+Lower is better for the mean absolute error and the interval score, and a well-calibrated 80% interval contains about 80% of the observations. ETS, the only one of the three models with a seasonal component, does best on all three.

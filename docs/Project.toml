@@ -2,6 +2,7 @@
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
 ForecastBaselines = "d939df8b-32bd-4754-9006-1ae460420eb6"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+ScoringRules = "1fcf7366-10ae-49d1-a4dc-286b3bf402d3"
 
 [sources]
 ForecastBaselines = {path = ".."}
@@ -9,3 +10,4 @@ ForecastBaselines = {path = ".."}
 [compat]
 Documenter = "1"
 Random = "1"
+ScoringRules = "1"
