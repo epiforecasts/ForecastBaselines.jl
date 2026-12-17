@@ -1,9 +1,15 @@
 module ForecastBaselines
 
+using ADTypes: AutoForwardDiff
+using Adapt: Adapt, adapt
+using ComposableRecurrences: ComposableRecurrences, PerStratum, Recurrence,
+    Resume, TimeVarying, Trace, window_sums
 using Dates: Dates, Date, DatePeriod, DateTime, Time, TimePeriod, TimeType, Week
+using DifferentiationInterface: prepare_gradient, value_and_gradient
 using Distributions: Distributions, ContinuousUnivariateDistribution, Distribution,
     NegativeBinomial, Normal, Poisson, TDist, Uniform, logpdf, mean, median, quantile,
     std, truncated, var
+import ForwardDiff
 using KernelDensity: KernelDensity, kde
 using LinearAlgebra: LinearAlgebra
 using Logging: Logging
