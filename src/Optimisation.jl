@@ -31,3 +31,48 @@ Whether the optimiser that fitted `fitted` converged. Returns `nothing` for mode
 are not fitted by numerical optimisation, or that were built without one.
 """
 has_converged(fitted::AbstractFittedModel) = nothing
+
+function _lbfgs_ad(
+        obj, u0::AbstractVector, prep = nothing;
+        iters::Int = 500, g_tol::Real = 1.0e-6
+    )
+    backend = AutoForwardDiff()
+    p = isnothing(prep) ? prepare_gradient(obj, backend, u0) : prep
+    function f_obj(u)
+        val = obj(u)
+        return isfinite(val) ? val : 1.0e8
+    end
+    function g_obj!(G, u)
+        val, grad = value_and_gradient(obj, p, backend, u)
+        if isfinite(val) && all(isfinite, grad)
+            copyto!(G, grad)
+        else
+            fill!(G, 0.0)
+        end
+        return G
+    end
+    return try
+        optimize(
+            f_obj, g_obj!, u0, LBFGS(),
+            Optim.Options(iterations = iters, g_tol = g_tol)
+        )
+    catch err
+        err isa Union{AssertionError, DomainError} || rethrow()
+        nothing
+    end
+end
+
+function _optimise_ad(
+        obj, u0::AbstractVector;
+        lbfgs_iters::Int = 500, nm_iters::Int = 2000, g_tol::Real = 1.0e-6
+    )
+    res = _lbfgs_ad(obj, u0; iters = lbfgs_iters, g_tol = g_tol)
+    if isnothing(res) || !Optim.converged(res) || !isfinite(Optim.minimum(res))
+        start_nm = (!isnothing(res) && isfinite(Optim.minimum(res))) ? res.minimizer : u0
+        nm_res = optimize(obj, start_nm, NelderMead(), Optim.Options(iterations = nm_iters))
+        if isnothing(res) || !isfinite(Optim.minimum(res)) || Optim.minimum(nm_res) < Optim.minimum(res)
+            res = nm_res
+        end
+    end
+    return res
+end

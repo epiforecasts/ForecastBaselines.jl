@@ -1,5 +1,5 @@
 @testitem "ARMA CR.jl types, parity, and edge cases" setup = [TestData] tags = [:models, :arma, :cr] begin
-    using ForecastBaselines: ARMAtoMA, ARMAθ2par, ARMApar2θ, _arma_residuals, _arma_nll
+    using ForecastBaselines: ARMAtoMA, _arma_residuals, _arma_nll
     using Distributions: Normal, logpdf
     using Random
 
@@ -268,17 +268,18 @@ end
         λ_jl = _inarch_intensity(2.0f0, α_jl, γ_jl, x_jl, 12, 1)
         @test Array(λ_jl) ≈ Float32.(λ_ref) rtol = 1.0e-4
 
-        # Stateless INARCHStep on JLArray (both small λ and large λ > 30)
+        # Stateless _INARCHStep on JLArray (both small λ and large λ > 30)
         rng = MersenneTwister(123)
         u_mat = JLArray(rand(rng, Float32, 200, 4))
+        z_mat = JLArray(randn(rng, Float32, 200, 4))
         seas_jl = JLArray(ones(Float32, 4))
         hist_small = JLArray(fill(5.0f0, 200, 1))
-        traj_small_jl = _inarch_simulate(JLArray(Float32[0.2]), 4.0f0, Inf32, seas_jl, hist_small, u_mat, nothing)
+        traj_small_jl = _inarch_simulate(JLArray(Float32[0.2]), 4.0f0, Inf32, seas_jl, hist_small, u_mat, z_mat, nothing)
         @test size(traj_small_jl) == (200, 4)
         @test all(Array(traj_small_jl) .>= 0)
 
         hist_big = JLArray(fill(150.0f0, 200, 1))
-        traj_big_jl = _inarch_simulate(JLArray(Float32[0.0]), 150.0f0, Inf32, seas_jl, hist_big, u_mat, nothing)
+        traj_big_jl = _inarch_simulate(JLArray(Float32[0.0]), 150.0f0, Inf32, seas_jl, hist_big, u_mat, z_mat, nothing)
         @test abs(mean(Array(traj_big_jl)[:, 1]) - 150.0f0) < 5.0f0
     finally
         GPUArrays.allowscalar(true)

@@ -82,7 +82,7 @@ end
 
 """
     ETSModel{T1, T2, T3}(error::T1, trend::T2, season::T3)
-    ETSModel(; error::String = "A", trend::String = "N", season::String = "N", s::Int = 1)
+    ETSModel(;error::String = "A", trend::String = "N", season::String = "N", s::Int = 1)
 
 Error-Trend-Season exponential smoothing model.
 
@@ -91,30 +91,37 @@ Implements all 30 variants of ETS models with different combinations of:
 - **Trend**: None ("N"), Additive ("A"), Multiplicative ("M"), or Damped versions ("Ad", "Md")
 - **Season**: None ("N"), Additive ("A"), or Multiplicative ("M")
 
-# Model Equations
-The general innovations state-space formulation is:
-- `x_t = w(z_{t-1}) + r(z_{t-1}) ϵ_t`
-- `z_t = f(z_{t-1}) + g(z_{t-1}) ϵ_t`
+# Mathematical Framework
+The general ETS formulation:
+- x_t = w(z_{t-1}) + r(z_{t-1})ϵ_t
+- z_t = f(z_{t-1}) + g(z_{t-1})ϵ_t
 
-where `z_t` holds the level, trend, and seasonal states.
+where z_t contains level, trend, and seasonal components.
 
 # Arguments
 - `error::String`: Error type ("A" or "M")
-- `trend::String`: Trend type ("N", "A", "Ad", "M", "Md")
+- `trend::String`: Trend type ("N", "A", "Ad", "M", "Md")  
 - `season::String`: Seasonal type ("N", "A", "M")
-- `s::Int`: Seasonal period (ignored if `season == "N"`)
+- `s::Int`: Seasonal period (ignored if season="N")
 
-# Examples
+# Common Model Examples
 ```julia
 # Simple exponential smoothing (A,N,N)
-model = ETSModel(error = "A", trend = "N", season = "N")
+model = ETSModel(error="A", trend="N", season="N")
 
-# Holt's linear trend (A,A,N)
-model = ETSModel(error = "A", trend = "A", season = "N")
+# Holt's linear trend (A,A,N)  
+model = ETSModel(error="A", trend="A", season="N")
 
 # Holt-Winters additive (A,A,A)
-model = ETSModel(error = "A", trend = "A", season = "A", s = 12)
+model = ETSModel(error="A", trend="A", season="A", s=12)
+
+# Damped trend multiplicative seasonal (A,Ad,M)
+model = ETSModel(error="A", trend="Ad", season="M", s=4)
 ```
+
+# Model Variants
+All 30 ETS combinations are supported with automatic function dispatch
+based on the error/trend/season type combination.
 """
 struct ETSModel{T1 <: ErrorType, T2 <: TrendType, T3 <: SeasonType} <: AbstractBaselineModel
     error::T1
@@ -159,16 +166,16 @@ function ETSModel(;
 end
 
 """
-    ETSSpace(L, B, S)
+    ETSSpace(L::Real, B::Real, S::AbstractVector{<:Real})
 
-State-space representation for ETS models.
+State space representation for ETS models.
 
-# Fields
-- `L`: Level component
-- `B`: Trend component (zero when no trend is present)
-- `S`: Seasonal components (length `s` for seasonal models, `[0.0]` otherwise)
+# Fields  
+- `L::Real`: Level component
+- `B::Real`: Trend component (0 if no trend)
+- `S::AbstractVector`: Seasonal components (length s for seasonal models, [0] otherwise)
 
-Supports elementwise `+` and `*` arithmetic for state updates.
+Supports arithmetic operations (+, *) for state vector updates during filtering.
 """
 struct ETSSpace{T <: Real, V <: AbstractVector{T}}
     L::T
@@ -187,15 +194,17 @@ function Adapt.adapt_structure(to, z::ETSSpace)
 end
 
 """
-    ETSTuning(α, β, γ, ϕ)
+    ETSTuning(α::Real, β::Real, γ::Real, ϕ::Real)
 
 Smoothing parameters for ETS models.
 
 # Fields
-- `α`: Level smoothing parameter (`0 ≤ α ≤ 1`)
-- `β`: Trend smoothing parameter (`0 ≤ β ≤ α`)
-- `γ`: Seasonal smoothing parameter (`0 ≤ γ ≤ 1 - α`)
-- `ϕ`: Damping parameter (`0 ≤ ϕ ≤ 1`, used only for damped trends)
+- `α::Real`: Level smoothing parameter (0 ≤ α ≤ 1)
+- `β::Real`: Trend smoothing parameter (0 ≤ β ≤ α)  
+- `γ::Real`: Seasonal smoothing parameter (0 ≤ γ ≤ 1-α)
+- `ϕ::Real`: Damping parameter (0 ≤ ϕ ≤ 1, used only for damped trends)
+
+Parameters control how quickly the model adapts to new information.
 """
 struct ETSTuning{T <: Real}
     α::T
@@ -216,11 +225,13 @@ end
 """
     ETSParameter(θ::ETSTuning, z0::ETSSpace)
 
-Complete parameter set for a fitted ETS model.
+Complete parameter set for fitted ETS model.
 
 # Fields
-- `θ`: Smoothing parameters
-- `z0`: Initial state values
+- `θ::ETSTuning`: Smoothing parameters
+- `z0::ETSSpace`: Initial state values
+
+Contains all estimated parameters needed for forecasting and filtering.
 """
 struct ETSParameter{Th <: ETSTuning, Z <: ETSSpace} <: AbstractModelParameters
     θ::Th
@@ -231,94 +242,20 @@ function Adapt.adapt_structure(to, p::ETSParameter)
     return ETSParameter(adapt(to, p.θ), adapt(to, p.z0))
 end
 
-# Parameter vector packing and unpacking (generic over AbstractVector for AD)
-
-function ETSθ2par(
-        θ::AbstractVector{T}, model::ETSModel{<:ErrorType, NTrend, NSeason}
-    ) where {T <: Real}
-    z = zero(T)
-    return ETSParameter(ETSTuning(θ[1], z, z, z), ETSSpace(θ[2], z, T[z]))
+function ETSθ2par(θ::AbstractVector{T}, model::ETSModel) where {T <: Real}
+    α, β, γ, ϕ, L0, B0, S0 = _ets_unpack_vec(θ, model)
+    S_vec = S0 isa Vector ? S0 : copy(S0)
+    return ETSParameter(ETSTuning(α, β, γ, ϕ), ETSSpace(L0, B0, S_vec))
 end
 
-function ETSθ2par(
-        θ::AbstractVector{T}, model::ETSModel{<:ErrorType, NTrend, <:Union{ASeason, Mseason}}
-    ) where {T <: Real}
-    z = zero(T)
-    return ETSParameter(
-        ETSTuning(θ[1], z, θ[2], z),
-        ETSSpace(θ[3], z, collect(view(θ, 4:(3 + model.season.s))))
-    )
-end
-
-function ETSθ2par(
-        θ::AbstractVector{T}, model::ETSModel{<:ErrorType, <:Union{ATrend, MTrend}, NSeason}
-    ) where {T <: Real}
-    z = zero(T)
-    return ETSParameter(ETSTuning(θ[1], θ[2], z, z), ETSSpace(θ[3], θ[4], T[z]))
-end
-
-function ETSθ2par(
-        θ::AbstractVector{T},
-        model::ETSModel{<:ErrorType, <:Union{ATrend, MTrend}, <:Union{ASeason, Mseason}}
-    ) where {T <: Real}
-    z = zero(T)
-    return ETSParameter(
-        ETSTuning(θ[1], θ[2], θ[3], z),
-        ETSSpace(θ[4], θ[5], collect(view(θ, 6:(5 + model.season.s))))
-    )
-end
-
-function ETSθ2par(
-        θ::AbstractVector{T}, model::ETSModel{<:ErrorType, <:Union{AdTrend, MdTrend}, NSeason}
-    ) where {T <: Real}
-    z = zero(T)
-    return ETSParameter(ETSTuning(θ[1], θ[2], z, θ[3]), ETSSpace(θ[4], θ[5], T[z]))
-end
-
-function ETSθ2par(
-        θ::AbstractVector{T},
-        model::ETSModel{<:ErrorType, <:Union{AdTrend, MdTrend}, <:Union{ASeason, Mseason}}
-    ) where {T <: Real}
-    return ETSParameter(
-        ETSTuning(θ[1], θ[2], θ[3], θ[4]),
-        ETSSpace(θ[5], θ[6], collect(view(θ, 7:(6 + model.season.s))))
-    )
-end
-
-function ETSpar2θ(par::ETSParameter, model::ETSModel{<:ErrorType, NTrend, NSeason})
-    return [par.θ.α; par.z0.L]
-end
-
-function ETSpar2θ(
-        par::ETSParameter, model::ETSModel{<:ErrorType, NTrend, <:Union{ASeason, Mseason}}
-    )
-    return [par.θ.α; par.θ.γ; par.z0.L; par.z0.S]
-end
-
-function ETSpar2θ(
-        par::ETSParameter, model::ETSModel{<:ErrorType, <:Union{ATrend, MTrend}, NSeason}
-    )
-    return [par.θ.α; par.θ.β; par.z0.L; par.z0.B]
-end
-
-function ETSpar2θ(
-        par::ETSParameter,
-        model::ETSModel{<:ErrorType, <:Union{ATrend, MTrend}, <:Union{ASeason, Mseason}}
-    )
-    return [par.θ.α; par.θ.β; par.θ.γ; par.z0.L; par.z0.B; par.z0.S]
-end
-
-function ETSpar2θ(
-        par::ETSParameter, model::ETSModel{<:ErrorType, <:Union{AdTrend, MdTrend}, NSeason}
-    )
-    return [par.θ.α; par.θ.β; par.θ.ϕ; par.z0.L; par.z0.B]
-end
-
-function ETSpar2θ(
-        par::ETSParameter,
-        model::ETSModel{<:ErrorType, <:Union{AdTrend, MdTrend}, <:Union{ASeason, Mseason}}
-    )
-    return [par.θ.α; par.θ.β; par.θ.γ; par.θ.ϕ; par.z0.L; par.z0.B; par.z0.S]
+function ETSpar2θ(par::ETSParameter, model::ETSModel)
+    v = [par.θ.α]
+    !(model.trend isa NTrend) && push!(v, par.θ.β)
+    !(model.season isa NSeason) && push!(v, par.θ.γ)
+    (model.trend isa Union{AdTrend, MdTrend}) && push!(v, par.θ.ϕ)
+    push!(v, par.z0.L)
+    !(model.trend isa NTrend) && push!(v, par.z0.B)
+    return model.season isa NSeason ? v : vcat(v, par.z0.S)
 end
 
 @inline _ets_sigmoid(u) = inv(one(u) + exp(-u))
@@ -375,10 +312,6 @@ end
 
 @inline _ets_season_period(::ETSModel{<:ErrorType, <:TrendType, NSeason}) = 1
 @inline _ets_season_period(model::ETSModel) = model.season.s
-
-@inline _ets_season_stub(::Type{NSeason}) = NSeason()
-@inline _ets_season_stub(::Type{ASeason}) = ASeason(1)
-@inline _ets_season_stub(::Type{Mseason}) = Mseason(1)
 
 @inline _ets_mu(::NTrend, L, B, ϕ) = L
 @inline _ets_mu(::ATrend, L, B, ϕ) = L + B
@@ -514,165 +447,53 @@ function Adapt.adapt_structure(to, m::ETSStepFilter)
     )
 end
 
-# Block shapes: (nv, ns)
-# NSeason + AError: y = (ϵ,)             -> nv = 1
-# NSeason + MError: y = (ϵ, r)           -> nv = 2
-# Season  + AError: y = (S′, ϵ)          -> nv = 2
-# Season  + MError: y = (S′, ϵ, r)       -> nv = 3
-# NTrend: ns = 1 (L); Trend: ns = 2 (L, B)
-ComposableRecurrences.blocks(::ETSStepFilter{AError, NTrend, NSeason}) = (1, 1)
-ComposableRecurrences.blocks(::ETSStepFilter{AError, <:TrendType, NSeason}) = (1, 2)
-ComposableRecurrences.blocks(::ETSStepFilter{MError, NTrend, NSeason}) = (2, 1)
-ComposableRecurrences.blocks(::ETSStepFilter{MError, <:TrendType, NSeason}) = (2, 2)
-ComposableRecurrences.blocks(::ETSStepFilter{AError, NTrend, <:Union{ASeason, Mseason}}) = (2, 1)
-ComposableRecurrences.blocks(::ETSStepFilter{AError, <:TrendType, <:Union{ASeason, Mseason}}) = (2, 2)
-ComposableRecurrences.blocks(::ETSStepFilter{MError, NTrend, <:Union{ASeason, Mseason}}) = (3, 1)
-ComposableRecurrences.blocks(::ETSStepFilter{MError, <:TrendType, <:Union{ASeason, Mseason}}) = (3, 2)
-ComposableRecurrences.isstateless(::ETSStepFilter) = false
+@inline _ets_filter_nv(e::ErrorType, s::SeasonType) = (e isa AError ? 1 : 2) + (s isa NSeason ? 0 : 1)
 
-# Scalar init/step for blocks=(1, 1), tuple init/step for all other block shapes
+@inline _ets_unpack_S(::NSeason, v, z) = z
+@inline _ets_unpack_S(::Union{ASeason, Mseason}, v, z) = v[1]
+@inline _ets_unpack_LB(::NTrend, s) = (s isa Tuple ? s[1] : s, zero(s isa Tuple ? s[1] : s))
+@inline _ets_unpack_LB(::TrendType, s) = s
+
+@inline _ets_pack_filter_y(::AError, ::NTrend, ::NSeason, S′, ϵ, r) = ϵ
+@inline _ets_pack_filter_y(::AError, ::TrendType, ::NSeason, S′, ϵ, r) = (ϵ,)
+@inline _ets_pack_filter_y(::MError, ::TrendType, ::NSeason, S′, ϵ, r) = (ϵ, r)
+@inline _ets_pack_filter_y(::AError, ::TrendType, ::Union{ASeason, Mseason}, S′, ϵ, r) = (S′, ϵ)
+@inline _ets_pack_filter_y(::MError, ::TrendType, ::Union{ASeason, Mseason}, S′, ϵ, r) = (S′, ϵ, r)
+
+@inline _ets_pack_filter_s(::AError, ::NTrend, ::NSeason, L′, B′) = L′
+@inline _ets_pack_filter_s(::ErrorType, ::NTrend, ::SeasonType, L′, B′) = (L′,)
+@inline _ets_pack_filter_s(::ErrorType, ::TrendType, ::SeasonType, L′, B′) = (L′, B′)
+
+ComposableRecurrences.blocks(m::ETSStepFilter) = (_ets_filter_nv(m.error, m.season), m.trend isa NTrend ? 1 : 2)
+ComposableRecurrences.isstateless(::ETSStepFilter) = false
 ComposableRecurrences.init(::ETSStepFilter{AError, NTrend, NSeason}, θ, history) = θ.L0
 ComposableRecurrences.init(::ETSStepFilter{<:ErrorType, NTrend}, θ, history) = (θ.L0,)
 ComposableRecurrences.init(::ETSStepFilter, θ, history) = (θ.L0, θ.B0)
 
-@inline function ComposableRecurrences.step(
-        ::ETSStepFilter{AError, NTrend, NSeason}, θ, v, L
-    )
-    ϵ = θ.x - L
-    L′ = L + θ.α * ϵ
-    return ϵ, L′
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepFilter{AError, Tr, NSeason}, θ, v, s
-    ) where {Tr <: TrendType}
-    L, B = s
-    L′, B′, _, ϵ, _, _ = _ets_filter_scalar(
-        AError(), Tr(), NSeason(), L, B, zero(L), θ.α, θ.β, θ.γ, θ.ϕ, θ.x
-    )
-    return (ϵ,), (L′, B′)
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepFilter{MError, NTrend, NSeason}, θ, v, s
-    )
-    L = s[1]
-    L′, _, _, ϵ, r, _ = _ets_filter_scalar(
-        MError(), NTrend(), NSeason(), L, zero(L), zero(L), θ.α, θ.β, θ.γ, θ.ϕ, θ.x
-    )
-    return (ϵ, r), (L′,)
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepFilter{MError, Tr, NSeason}, θ, v, s
-    ) where {Tr <: TrendType}
-    L, B = s
-    L′, B′, _, ϵ, r, _ = _ets_filter_scalar(
-        MError(), Tr(), NSeason(), L, B, zero(L), θ.α, θ.β, θ.γ, θ.ϕ, θ.x
-    )
-    return (ϵ, r), (L′, B′)
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepFilter{AError, NTrend, Se}, θ, v, s
-    ) where {Se <: Union{ASeason, Mseason}}
-    S = v[1]
-    L = s[1]
-    L′, _, S′, ϵ, _, _ = _ets_filter_scalar(
-        AError(), NTrend(), _ets_season_stub(Se), L, zero(L), S, θ.α, θ.β, θ.γ, θ.ϕ, θ.x
-    )
-    return (S′, ϵ), (L′,)
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepFilter{AError, Tr, Se}, θ, v, s
-    ) where {Tr <: TrendType, Se <: Union{ASeason, Mseason}}
-    S = v[1]
-    L, B = s
-    L′, B′, S′, ϵ, _, _ = _ets_filter_scalar(
-        AError(), Tr(), _ets_season_stub(Se), L, B, S, θ.α, θ.β, θ.γ, θ.ϕ, θ.x
-    )
-    return (S′, ϵ), (L′, B′)
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepFilter{MError, NTrend, Se}, θ, v, s
-    ) where {Se <: Union{ASeason, Mseason}}
-    S = v[1]
-    L = s[1]
-    L′, _, S′, ϵ, r, _ = _ets_filter_scalar(
-        MError(), NTrend(), _ets_season_stub(Se), L, zero(L), S, θ.α, θ.β, θ.γ, θ.ϕ, θ.x
-    )
-    return (S′, ϵ, r), (L′,)
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepFilter{MError, Tr, Se}, θ, v, s
-    ) where {Tr <: TrendType, Se <: Union{ASeason, Mseason}}
-    S = v[1]
-    L, B = s
+@inline function ComposableRecurrences.step(m::ETSStepFilter, θ, v, s)
+    L, B = _ets_unpack_LB(m.trend, s)
+    S = _ets_unpack_S(m.season, v, zero(L))
     L′, B′, S′, ϵ, r, _ = _ets_filter_scalar(
-        MError(), Tr(), _ets_season_stub(Se), L, B, S, θ.α, θ.β, θ.γ, θ.ϕ, θ.x
+        m.error, m.trend, m.season, L, B, S, θ.α, θ.β, θ.γ, θ.ϕ, θ.x
     )
-    return (S′, ϵ, r), (L′, B′)
+    return _ets_pack_filter_y(m.error, m.trend, m.season, S′, ϵ, r),
+        _ets_pack_filter_s(m.error, m.trend, m.season, L′, B′)
 end
-
-# Optional trace for ETSFilter (only invoked when record = Trace() is requested)
-_ets_filter_nv(::ETSStepFilter{AError, <:TrendType, NSeason}) = 1
-_ets_filter_nv(::ETSStepFilter{MError, <:TrendType, NSeason}) = 2
-_ets_filter_nv(::ETSStepFilter{AError, <:TrendType, <:Union{ASeason, Mseason}}) = 2
-_ets_filter_nv(::ETSStepFilter{MError, <:TrendType, <:Union{ASeason, Mseason}}) = 3
 
 function ComposableRecurrences.ntrace(m::ETSStepFilter, S)
-    G = S ÷ _ets_filter_nv(m)
-    return 3 * G
+    return 3 * (S ÷ _ets_filter_nv(m.error, m.season))
 end
 
 function ComposableRecurrences.trace_rows(m::ETSStepFilter, S)
-    G = S ÷ _ets_filter_nv(m)
+    G = S ÷ _ets_filter_nv(m.error, m.season)
     return (; L = G, B = G, xHat = G)
 end
 
-@inline function ComposableRecurrences.trace(
-        ::ETSStepFilter{AError, NTrend, NSeason}, θ, v, L, v′, L′
-    )
-    return (L′, zero(L′), L)
-end
-
-@inline function ComposableRecurrences.trace(
-        ::ETSStepFilter{E, NTrend, NSeason}, θ, v, s, v′, s′
-    ) where {E <: ErrorType}
-    L = s[1]
-    L′ = s′[1]
-    return (L′, zero(L′), L)
-end
-
-@inline function ComposableRecurrences.trace(
-        ::ETSStepFilter{E, Tr, NSeason}, θ, v, s, v′, s′
-    ) where {E <: ErrorType, Tr <: TrendType}
-    L, B = s
-    L′, B′ = s′
-    w = _ets_mu(Tr(), L, B, θ.ϕ)
-    return (L′, B′, w)
-end
-
-@inline function ComposableRecurrences.trace(
-        ::ETSStepFilter{E, NTrend, Se}, θ, v, s, v′, s′
-    ) where {E <: ErrorType, Se <: Union{ASeason, Mseason}}
-    S = v[1]
-    L = s[1]
-    L′ = s′[1]
-    w = _ets_w(_ets_season_stub(Se), L, S)
-    return (L′, zero(L′), w)
-end
-
-@inline function ComposableRecurrences.trace(
-        ::ETSStepFilter{E, Tr, Se}, θ, v, s, v′, s′
-    ) where {E <: ErrorType, Tr <: TrendType, Se <: Union{ASeason, Mseason}}
-    S = v[1]
-    L, B = s
-    L′, B′ = s′
-    w = _ets_w(_ets_season_stub(Se), _ets_mu(Tr(), L, B, θ.ϕ), S)
+@inline function ComposableRecurrences.trace(m::ETSStepFilter, θ, v, s, v′, s′)
+    L, B = _ets_unpack_LB(m.trend, s)
+    L′, B′ = _ets_unpack_LB(m.trend, s′)
+    S = _ets_unpack_S(m.season, v, zero(L))
+    w = _ets_w(m.season, _ets_mu(m.trend, L, B, θ.ϕ), S)
     return (L′, B′, w)
 end
 
@@ -701,56 +522,27 @@ function Adapt.adapt_structure(to, m::ETSStepSim)
     )
 end
 
-# NSeason: y = (x_sim,) -> nv = 1; Season: y = (S′, x_sim) -> nv = 2
-ComposableRecurrences.blocks(::ETSStepSim{<:ErrorType, NTrend, NSeason}) = (1, 1)
-ComposableRecurrences.blocks(::ETSStepSim{<:ErrorType, <:TrendType, NSeason}) = (1, 2)
-ComposableRecurrences.blocks(::ETSStepSim{<:ErrorType, NTrend, <:Union{ASeason, Mseason}}) = (2, 1)
-ComposableRecurrences.blocks(::ETSStepSim{<:ErrorType, <:TrendType, <:Union{ASeason, Mseason}}) = (2, 2)
-ComposableRecurrences.isstateless(::ETSStepSim) = false
+@inline _ets_pack_sim_y(::NTrend, ::NSeason, S′, x_hat) = x_hat
+@inline _ets_pack_sim_y(::TrendType, ::NSeason, S′, x_hat) = (x_hat,)
+@inline _ets_pack_sim_y(::TrendType, ::Union{ASeason, Mseason}, S′, x_hat) = (S′, x_hat)
+@inline _ets_pack_sim_s(::NTrend, ::NSeason, L′, B′) = L′
+@inline _ets_pack_sim_s(::NTrend, ::SeasonType, L′, B′) = (L′,)
+@inline _ets_pack_sim_s(::TrendType, ::SeasonType, L′, B′) = (L′, B′)
 
+ComposableRecurrences.blocks(m::ETSStepSim) = (m.season isa NSeason ? 1 : 2, m.trend isa NTrend ? 1 : 2)
+ComposableRecurrences.isstateless(::ETSStepSim) = false
 ComposableRecurrences.init(::ETSStepSim{<:ErrorType, NTrend, NSeason}, θ, history) = θ.L0
 ComposableRecurrences.init(::ETSStepSim{<:ErrorType, NTrend}, θ, history) = (θ.L0,)
 ComposableRecurrences.init(::ETSStepSim, θ, history) = (θ.L0, θ.B0)
 
-@inline function ComposableRecurrences.step(
-        ::ETSStepSim{E, NTrend, NSeason}, θ, v, L
-    ) where {E <: ErrorType}
-    L′, _, _, x_hat = _ets_sim_scalar(
-        E(), NTrend(), NSeason(), L, zero(L), zero(L), θ.α, θ.β, θ.γ, θ.ϕ, θ.ϵ
-    )
-    return x_hat, L′
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepSim{E, Tr, NSeason}, θ, v, s
-    ) where {E <: ErrorType, Tr <: TrendType}
-    L, B = s
-    L′, B′, _, x_hat = _ets_sim_scalar(
-        E(), Tr(), NSeason(), L, B, zero(L), θ.α, θ.β, θ.γ, θ.ϕ, θ.ϵ
-    )
-    return (x_hat,), (L′, B′)
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepSim{E, NTrend, Se}, θ, v, s
-    ) where {E <: ErrorType, Se <: Union{ASeason, Mseason}}
-    S = v[1]
-    L = s[1]
-    L′, _, S′, x_hat = _ets_sim_scalar(
-        E(), NTrend(), _ets_season_stub(Se), L, zero(L), S, θ.α, θ.β, θ.γ, θ.ϕ, θ.ϵ
-    )
-    return (S′, x_hat), (L′,)
-end
-
-@inline function ComposableRecurrences.step(
-        ::ETSStepSim{E, Tr, Se}, θ, v, s
-    ) where {E <: ErrorType, Tr <: TrendType, Se <: Union{ASeason, Mseason}}
-    S = v[1]
-    L, B = s
+@inline function ComposableRecurrences.step(m::ETSStepSim, θ, v, s)
+    L, B = _ets_unpack_LB(m.trend, s)
+    S = _ets_unpack_S(m.season, v, zero(L))
     L′, B′, S′, x_hat = _ets_sim_scalar(
-        E(), Tr(), _ets_season_stub(Se), L, B, S, θ.α, θ.β, θ.γ, θ.ϕ, θ.ϵ
+        m.error, m.trend, m.season, L, B, S, θ.α, θ.β, θ.γ, θ.ϕ, θ.ϵ
     )
-    return (S′, x_hat), (L′, B′)
+    return _ets_pack_sim_y(m.trend, m.season, S′, x_hat),
+        _ets_pack_sim_s(m.trend, m.season, L′, B′)
 end
 
 # 1D lag-s kernel [0, ..., 0, 1] matching the seasonal ring delay on `like`'s device
@@ -760,49 +552,22 @@ function _ets_1d_kernel(like::AbstractArray, s::Int, ::Type{T}) where {T}
     return like isa Array ? k_host : copyto!(similar(like, T, s), k_host)
 end
 
-function _ets_filter_history(
-        ::ETSModel{AError, <:TrendType, NSeason}, S0::AbstractVector{T}
-    ) where {T}
-    return S0 isa Array ? T[zero(T)] : fill!(similar(S0, T, 1), zero(T))
-end
-
-function _ets_filter_history(
-        ::ETSModel{MError, <:TrendType, NSeason}, S0::AbstractVector{T}
-    ) where {T}
-    return S0 isa Array ? zeros(T, 2, 1) : fill!(similar(S0, T, 2, 1), zero(T))
-end
-
-function _ets_filter_history(
-        model::ETSModel{AError, <:TrendType, <:Union{ASeason, Mseason}},
-        S0::AbstractVector{T}
-    ) where {T}
+function _ets_filter_history(model::ETSModel, S0::AbstractVector{T}) where {T}
+    nv = _ets_filter_nv(model.error, model.season)
+    if model.season isa NSeason
+        return nv == 1 ?
+            (S0 isa Array ? T[zero(T)] : fill!(similar(S0, T, 1), zero(T))) :
+            (S0 isa Array ? zeros(T, nv, 1) : fill!(similar(S0, T, nv, 1), zero(T)))
+    end
     s = model.season.s
+    H = S0 isa Array ? zeros(T, nv, s) : fill!(similar(S0, T, nv, s), zero(T))
     if S0 isa Array
-        H = zeros(T, 2, s)
         @inbounds for j in 1:s
             H[1, j] = S0[s - j + 1]
         end
-        return H
+    else
+        copyto!(view(H, 1, :), S0[s:-1:1])
     end
-    H = fill!(similar(S0, T, 2, s), zero(T))
-    copyto!(view(H, 1, :), S0[s:-1:1])
-    return H
-end
-
-function _ets_filter_history(
-        model::ETSModel{MError, <:TrendType, <:Union{ASeason, Mseason}},
-        S0::AbstractVector{T}
-    ) where {T}
-    s = model.season.s
-    if S0 isa Array
-        H = zeros(T, 3, s)
-        @inbounds for j in 1:s
-            H[1, j] = S0[s - j + 1]
-        end
-        return H
-    end
-    H = fill!(similar(S0, T, 3, s), zero(T))
-    copyto!(view(H, 1, :), S0[s:-1:1])
     return H
 end
 
@@ -881,15 +646,17 @@ Base.:*(s1::ETSSpace, s2::ETSSpace) = ETSSpace(s1.L * s2.L, s1.B * s2.B, s1.S .*
 Base.:*(s1::ETSSpace, s2::Real) = ETSSpace(s1.L * s2, s1.B * s2, s1.S .* s2)
 
 """
-    ETSFiltered(z0, z, xHat, ϵ)
+    ETSFiltered(z0::ETSSpace, z::AbstractVector, xHat::AbstractVector, ϵ::AbstractVector)
 
-Results from ETS filtering.
+Results from ETS filtering process.
 
 # Fields
-- `z0`: Initial state
-- `z`: State evolution over time
-- `xHat`: One-step-ahead fitted values
-- `ϵ`: Standardised residuals
+- `z0::ETSSpace`: Initial state
+- `z::AbstractVector`: State evolution over time
+- `xHat::AbstractVector`: One-step-ahead fitted values
+- `ϵ::AbstractVector`: Standardised residuals
+
+Contains complete filtering history for analysis and forecasting.
 """
 struct ETSFiltered{
         Z <: ETSSpace, VZ <: AbstractVector{Z}, VX <: AbstractVector, VE <: AbstractVector,
@@ -955,11 +722,22 @@ end
 """
     ETSFilter(x::AbstractVector, model::ETSModel, par::ETSParameter) -> ETSFiltered
 
-Apply ETS filtering to a time series using the `ComposableRecurrences.jl`
-state-space recurrence.
+Apply ETS filtering to time series.
 
-Computes one-step-ahead predictions, standardised residuals, and the full
-sequence of filtered states `z_1, ..., z_T`.
+Performs forward pass through the data computing:
+1. One-step-ahead predictions using w_function
+2. Forecast errors (additive or relative)
+3. State updates using f_function and g_function
+
+# Arguments
+- `x::AbstractVector`: Time series data
+- `model::ETSModel`: Model specification
+- `par::ETSParameter`: Model parameters
+
+# Returns
+- `ETSFiltered`: Complete filtering results
+
+Used internally during estimation and for generating residual diagnostics.
 """
 function ETSFilter(x::AbstractVector{<:Real}, model::ETSModel, par::ETSParameter)
     Tlen = length(x)
@@ -1008,9 +786,19 @@ end
 
 Generate initial parameter values for ETS estimation.
 
-Uses classical moving-average decomposition (via `window_sums`) for seasonal
-initialisation, linear regression for level and trend initialisation, and
-default smoothing parameters (`α = 0.1`, `β = 0.01`, `γ = 0.01`, `ϕ = 0.99`).
+Computes reasonable starting values for optimisation:
+- Uses classical decomposition for seasonal initialisation
+- Linear regression for trend initialisation  
+- Default smoothing parameters (α=0.1, β=0.01, γ=0.01, ϕ=0.99)
+
+# Arguments
+- `x::AbstractVector`: Time series data
+- `model::ETSModel`: Model specification
+
+# Returns
+- `ETSParameter`: Initial parameter guess
+
+Automatically handles different model types and seasonal periods.
 """
 function getInitial(x::AbstractVector{<:Real}, model::ETSModel)
     coef = ETSTuning(0.1, 0.01, 0.01, 0.99)
@@ -1172,8 +960,8 @@ end
 """
     ETSEstimationSetting()
 
-Estimation settings for an [`ETSModel`](@ref). Parameters are estimated by
-minimising the concentrated log-likelihood using L-BFGS with automatic
+Estimation settings for an [`ETSModel`](@ref). It has no options: parameters are
+estimated by minimising the concentrated log-likelihood using L-BFGS with automatic
 differentiation, falling back to Nelder-Mead if needed.
 """
 struct ETSEstimationSetting <: AbstractEstimationSetting
@@ -1182,15 +970,15 @@ end
 """
     ETSFitted
 
-Container for a fitted ETS model.
+Container for fitted ETS model.
 
 # Fields
-- `x`: Original time series
-- `model`: Model specification
-- `par`: Estimated parameters
-- `estimation_setting`: Estimation settings used
-- `temporal_info`: Temporal metadata
-- `optimisation`: Convergence summary from the optimiser
+- `x::AbstractVector`: Original time series
+- `model::ETSModel`: Model specification  
+- `par::ETSParameter`: Estimated parameters
+- `estimation_setting::ETSEstimationSetting`: Settings used
+- `temporal_info::TemporalInfo`: Temporal metadata
+- `optimisation::Union{OptimisationInfo, Nothing}`: Convergence summary from the optimiser
 """
 struct ETSFitted{M <: ETSModel, P <: ETSParameter, X <: AbstractVector} <: AbstractFittedModel
     x::X
@@ -1216,18 +1004,42 @@ end
 
 """
     fit_baseline(x::AbstractVector, model::ETSModel;
-                 setting::Union{ETSEstimationSetting, Nothing} = ETSEstimationSetting(),
-                 temporal_info::TemporalInfo = TemporalInfo(),
-                 start::Union{ETSParameter, Nothing} = nothing) -> ETSFitted
+                setting::Union{ETSEstimationSetting, Nothing} = ETSEstimationSetting(),
+                temporal_info::TemporalInfo = TemporalInfo(),
+                start::Union{ETSParameter, Nothing} = nothing) -> ETSFitted
 
-Fit an ETS model using maximum likelihood estimation.
+Fit ETS model using maximum likelihood estimation.
 
-Minimises the concentrated log-likelihood in smooth unconstrained space using
-L-BFGS with forward-mode automatic differentiation, falling back to Nelder-Mead
-when L-BFGS does not converge.
+# Arguments
+- `x::AbstractVector`: Time series data
+- `model::ETSModel`: ETS model specification
+- `setting`: Estimation settings (optional); see `ETSEstimationSetting`
+- `temporal_info`: Temporal metadata (optional)
+- `start`: Parameters to start the optimisation from (optional)
 
-`start` replaces the default initial values from [`getInitial`](@ref) with the
-parameters of an earlier fit.
+# Returns
+- `ETSFitted`: Fitted model with estimated parameters
+
+# Estimation Method
+1. Generate initial parameter values using `getInitial`, or take them from `start`
+2. Optimise concentrated log-likelihood using L-BFGS with automatic differentiation,
+   falling back to Nelder-Mead if needed
+3. Likelihood includes both fit and smoothness penalties
+4. Smooth unconstrained parameterisation with constraint handling for bounds
+
+`start` replaces the initial values of step 1 with the parameters of an earlier fit, for example of the same model to a longer series.
+
+# Example
+```julia
+# Fit Holt-Winters model to monthly data
+model = ETSModel(error="A", trend="A", season="A", s=12)
+fitted = fit_baseline(monthly_data, model)
+
+# Access fitted parameters
+println("Level smoothing: ", fitted.par.θ.α)
+println("Trend smoothing: ", fitted.par.θ.β)  
+println("Seasonal smoothing: ", fitted.par.θ.γ)
+```
 """
 function fit_baseline(
         x::AbstractVector{<:Real},
@@ -1247,35 +1059,12 @@ function fit_baseline(
 
     u_starts = [ETSθ2free(ETSpar2θ(par, model), model) for par in starts]
     objective = u -> L_fun(x, model, ETSfree2θ(u, model))
-    backend = AutoForwardDiff()
-    prep = prepare_gradient(objective, backend, u_starts[1])
-
-    function f_obj(u)
-        val = objective(u)
-        return isfinite(val) ? val : 1.0e8
-    end
-    function g_obj!(G, u)
-        val, grad = value_and_gradient(objective, prep, backend, u)
-        if isfinite(val) && all(isfinite, grad)
-            copyto!(G, grad)
-        else
-            fill!(G, 0.0)
-        end
-        return G
-    end
+    prep = prepare_gradient(objective, AutoForwardDiff(), u_starts[1])
 
     best_res = nothing
     best_min = Inf
     for u0 in u_starts
-        res = try
-            optimize(
-                f_obj, g_obj!, u0, LBFGS(),
-                Optim.Options(iterations = 500, g_tol = 1.0e-6)
-            )
-        catch err
-            err isa Union{AssertionError, DomainError} || rethrow()
-            nothing
-        end
+        res = _lbfgs_ad(objective, u0, prep)
         if !isnothing(res) && Optim.minimum(res) < best_min
             best_res = res
             best_min = Optim.minimum(res)
@@ -1293,15 +1082,7 @@ function fit_baseline(
                     for u0 in u_starts
             ]
         )
-        polished = try
-            optimize(
-                f_obj, g_obj!, nm_res.minimizer, LBFGS(),
-                Optim.Options(iterations = 500, g_tol = 1.0e-6)
-            )
-        catch err
-            err isa Union{AssertionError, DomainError} || rethrow()
-            nothing
-        end
+        polished = _lbfgs_ad(objective, nm_res.minimizer, prep)
         cand = (!isnothing(polished) && Optim.minimum(polished) <= Optim.minimum(nm_res)) ?
             polished : nm_res
         if isnothing(result) || Optim.minimum(cand) < Optim.minimum(result)
@@ -1333,9 +1114,31 @@ end
 has_converged(fitted::ETSFitted) = isnothing(fitted.optimisation) ? nothing : fitted.optimisation.converged
 
 """
-    point_forecast(fitted::ETSFitted, horizon::Union{Vector{Int}, Int, UnitRange{Int}}) -> Vector
+    point_forecast(fitted::ETSFitted, horizon::Union{Vector{Int}, Int, UnitRange{Int}}) -> AbstractVector
 
-Generate point forecasts from a fitted ETS model using the `State1D` recurrence.
+Generate point forecasts from fitted ETS model.
+
+# Arguments
+- `fitted::ETSFitted`: Fitted ETS model
+- `horizon`: Forecast horizons
+
+# Returns  
+- `AbstractVector`: Point forecasts
+
+# Method
+Applies the deterministic part of the model recursively:
+1. Start from final filtered state z_T
+2. Apply f_function for each future period
+3. Compute forecasts using w_function
+
+# Example
+```julia
+# Generate 12-month forecasts
+forecasts = point_forecast(fitted, 1:12)
+
+# Single period forecast
+next_value = point_forecast(fitted, 1)[1]
+```
 """
 function point_forecast(fitted::ETSFitted, horizon::Union{Vector{Int}, Int, UnitRange{Int}})
     if horizon isa Int
@@ -1436,15 +1239,47 @@ end
 
 """
     interval_forecast(fitted::ETSFitted, method::ModelTrajectoryInterval,
-                      horizon::Union{Vector{Int}, Int, UnitRange{Int}} = [1],
-                      levels::Vector{Float64} = [0.95];
-                      alpha_precision::Int = 10,
-                      include_median::Bool = true)
+                     horizon::Union{Vector{Int}, Int, UnitRange{Int}} = [1],
+                     levels::Vector{Float64} = [0.95];
+                     alpha_precision::Int = 10,
+                     include_median::Bool = true) -> (Vector{Float64}, Union{Vector{Float64}, Nothing}, Vector{ForecastInterval}, Union{Matrix{Float64}, Nothing})
 
-Generate prediction intervals using batched ETS model trajectories.
+Generate prediction intervals using ETS model trajectories.
 
-Simulation with a damped multiplicative trend throws an `ArgumentError` if the
-noise pushes the growth factor to zero or below.
+# Arguments
+- `fitted::ETSFitted`: Fitted ETS model
+- `method::ModelTrajectoryInterval`: Trajectory simulation method
+- `horizon`: Forecast horizons
+- `levels`: Confidence levels
+- Additional standard arguments
+
+# Returns
+- Standard interval forecast tuple
+
+# Simulation Method
+1. **Initialise**: Start from final filtered state z_T
+2. **Generate innovations**: Sample ϵ_t ~ N(0, σ̂²) 
+3. **State evolution**: z_{t+1} = f(z_t) + g(z_t)ϵ_{t+1}
+4. **Observations**: x_{t+1} = w(z_t) + r(z_t)ϵ_{t+1}
+5. **Repeat**: Generate multiple trajectory samples
+
+# Error Structure
+- **Additive errors**: x_t = w(z_{t-1}) + ϵ_t
+- **Multiplicative errors**: x_t = w(z_{t-1})(1 + ϵ_t)
+
+Simulation with a damped multiplicative trend throws an `ArgumentError` if the noise pushes the growth factor to zero or below. A damped additive trend avoids this.
+
+# Example
+```julia
+# Generate prediction intervals with 2000 trajectories
+method = ModelTrajectoryInterval(n_trajectories=2000, return_trajectories=true)
+fc_point, fc_median, fc_intervals, trajectories = interval_forecast(
+    fitted, method, 1:24, [0.8, 0.95]
+)
+
+# Analyse trajectory distribution
+seasonal_pattern = mean(trajectories[:, 1:12], dims=1)
+```
 """
 function interval_forecast(
         fitted::ETSFitted,
