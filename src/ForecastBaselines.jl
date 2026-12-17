@@ -1,16 +1,22 @@
 module ForecastBaselines
 
+using ADTypes: AutoForwardDiff
+using Adapt: Adapt
+using ComposableRecurrences: ComposableRecurrences, Convolution, PerStratum, Recurrence,
+    TimeVarying, Transform, window_sums
 using Dates: Dates, Date, DatePeriod, DateTime, Time, TimePeriod, TimeType, Week
+using DifferentiationInterface: DifferentiationInterface
 using Distributions: Distributions, ContinuousUnivariateDistribution, Distribution,
-    NegativeBinomial, Normal, Poisson, TDist, Uniform, logpdf, mean, median, quantile,
-    std, truncated, var
+    Gamma, NegativeBinomial, Normal, Poisson, TDist, Uniform, logpdf, mean, median,
+    quantile, std, truncated, var
+import ForwardDiff
 using KernelDensity: KernelDensity, kde
 using LinearAlgebra: LinearAlgebra
 using Logging: Logging
 using Optim: Optim, LBFGS, NelderMead, optimize
 using Polynomials: Polynomials
 using Printf: @sprintf
-using Random: Random
+using Random: Random, AbstractRNG, MersenneTwister
 using StatsBase: sample, wsample
 
 include("Types.jl")

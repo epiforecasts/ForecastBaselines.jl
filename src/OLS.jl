@@ -287,13 +287,17 @@ innovation to current value with optional positivity constraint.
 # Returns
 - `Float64`: Next trajectory value = from + innovation
 """
-function makeStep(from::Float64, distStep::Normal{Float64}, truncate::Bool = false)
+function makeStep(rng::AbstractRNG, from::Float64, distStep::Normal{Float64}, truncate::Bool = false)
     if truncate
         dist2 = truncated(distStep, -from, Inf)
     else
         dist2 = distStep
     end
-    return from + rand(dist2)
+    return from + rand(rng, dist2)
+end
+
+function makeStep(from::Float64, distStep::Normal{Float64}, truncate::Bool = false)
+    return makeStep(Random.default_rng(), from, distStep, truncate)
 end
 
 """
@@ -333,7 +337,7 @@ function interval_forecast(
         include_median::Bool = true
     )
 
-    Random.seed!(method.seed)
+    rng = _make_rng(method.seed)
 
     if horizon isa Int
         horizon = collect(1:horizon)
@@ -381,19 +385,31 @@ function interval_forecast(
         fc_point_pos[fc_point_pos .< 0] .= 0.0
     end
 
-    trajectories = zeros(method.n_trajectories, maximum(horizon))
-
+    h_max = maximum(horizon)
     first_from = maximum([fc_point[1], 0.0])
-    trajectories[:, 1] = makeStep.(fill(first_from, method.n_trajectories), d_error, method.positivity_correction == :truncate)
-    if method.positivity_correction == :zero_clip
-        trajectories[trajectories[:, 1] .< 0, 1] .= 0.0
-    end
 
-    for h in 2:maximum(horizon)
-        trajectories[:, h] = makeStep.(trajectories[:, h - 1], d_error, method.positivity_correction == :truncate)
+    if method.positivity_correction in (:truncate, :zero_clip)
+        trajectories = zeros(method.n_trajectories, h_max)
+        trajectories[:, 1] = [
+            makeStep(rng, first_from, d_error, method.positivity_correction == :truncate)
+                for _ in 1:method.n_trajectories
+        ]
         if method.positivity_correction == :zero_clip
-            trajectories[trajectories[:, h] .< 0, h] .= 0.0
+            trajectories[trajectories[:, 1] .< 0, 1] .= 0.0
         end
+
+        for h in 2:h_max
+            trajectories[:, h] = [
+                makeStep(rng, from, d_error, method.positivity_correction == :truncate)
+                    for from in trajectories[:, h - 1]
+            ]
+            if method.positivity_correction == :zero_clip
+                trajectories[trajectories[:, h] .< 0, h] .= 0.0
+            end
+        end
+    else
+        E = rand(rng, d_error, method.n_trajectories, h_max)
+        trajectories = _stepwise_rw(first_from, E; zero_floor = false)
     end
 
     if method.positivity_correction in [:zero_floor, :post_clip]
@@ -402,9 +418,6 @@ function interval_forecast(
 
     trajectories = trajectories[:, horizon]
     fc_point = fc_point[horizon]
-
-    # Removing the seed
-    Random.seed!(nothing)
 
     fc_intervals = Vector{ForecastInterval}(undef, length(horizon))
     fc_median = include_median ? zeros(length(horizon)) : nothing

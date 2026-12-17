@@ -227,8 +227,10 @@ Compute simple moving average with specified window size.
 # Returns
 - `Vector{Float64}`: Moving averages (length = length(y) - q + 1)
 """
-function moving_average(y::Vector{Float64}, q::Int)
-    return [mean(y[(1:q) .+ i]) for i in 0:(length(y) - q)]
+function moving_average(y::AbstractVector, q::Int)
+    n = length(y)
+    q > n && return similar(y, float(eltype(y)), 0)
+    return window_sums(y, 1:(n - q + 1), q:n) ./ q
 end
 
 """
@@ -492,8 +494,7 @@ function interval_forecast(
     all(horizon .> 0) || throw(ArgumentError("Horizons must be positive"))
     length(horizon) .> 0 || throw(ArgumentError("Valid forecast horizons must be provided."))
 
-    # Setting seed if specified
-    Random.seed!(method.seed)
+    rng = _make_rng(method.seed)
 
     # Create point forecasts
     fc_point = point_forecast(fitted, horizon)
@@ -510,15 +511,20 @@ function interval_forecast(
     remainder_pool = [remainder; -remainder]
 
     h_max = maximum(horizon)
-    trajectories = zeros(method.n_trajectories, h_max)
 
     # Generate trajectories
     truncated = method.positivity_correction == :truncate
     clip = method.positivity_correction == :zero_floor
 
-    trajectories[:, 1] = [make_step(remainder_pool, fc_point[1], truncated, clip) for _ in 1:method.n_trajectories]
-    for hh in 2:h_max
-        trajectories[:, hh] = [make_step(remainder_pool, from, truncated, clip) for from in trajectories[:, hh - 1]]
+    if truncated
+        trajectories = zeros(method.n_trajectories, h_max)
+        trajectories[:, 1] = [make_step(rng, remainder_pool, fc_point[1], true, false) for _ in 1:method.n_trajectories]
+        for hh in 2:h_max
+            trajectories[:, hh] = [make_step(rng, remainder_pool, from, true, false) for from in trajectories[:, hh - 1]]
+        end
+    else
+        E = sample(rng, remainder_pool, (method.n_trajectories, h_max))
+        trajectories = _stepwise_rw(fc_point[1], E; zero_floor = clip)
     end
 
     if method.positivity_correction == :post_clip
@@ -526,9 +532,6 @@ function interval_forecast(
     end
 
     trajectories = trajectories[:, horizon]
-
-    # Remove seed
-    Random.seed!(nothing)
 
     # Compute intervals from trajectories
     fc_intervals = Vector{ForecastInterval}(undef, length(horizon))

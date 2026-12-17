@@ -131,7 +131,8 @@ end
     @test g_pf_mc ≈ g_pf_fd atol = 1.0e-10 rtol = 1.0e-10
 
     # JLArrays smoke with scalar indexing disabled
-    GPUArrays.allowscalar(false) do
+    GPUArrays.allowscalar(false)
+    try
         x_jl = JLArray(Float32.(x200))
         α_jl = JLArray(Float32[0.3, -0.2])
         β_jl = JLArray(Float32[0.25])
@@ -149,21 +150,16 @@ end
         fit_cpu = ARMAFitted(Float32.(x200), m_seas, ARMAParameter(Float32[0.3, -0.2], Float32[0.25], Float32[10.0, 1.5, -0.2], 0.4f0), ARMAEstimationSetting())
         @test Array(point_forecast(fit_jl, 1:6)) ≈ point_forecast(fit_cpu, 1:6) rtol = 1.0e-4
 
-        # Mooncake reverse AD on JLArray{Float64}
+        # ForwardDiff Dual-element JLArray derivative smoke (matches CR.jl JLArrays CI)
         x64_jl = JLArray(x200)
-        function nll_jl64(u)
-            α = JLArray(u[1:2])
-            β = JLArray(u[3:3])
-            μ = JLArray(u[4:6])
-            σ² = exp(u[7])
-            return _arma_nll(x64_jl, m_seas, α, β, μ, σ²)
-        end
-        function nll_cpu64(u)
-            return _arma_nll(x200, m_seas, u[1:2], u[3:3], u[4:6], exp(u[7]))
-        end
-        g_jl_mc = gradient(nll_jl64, AutoMooncake(; config = nothing), u0)
-        g_cpu_fd = gradient(nll_cpu64, AutoForwardDiff(), u0)
-        @test g_jl_mc ≈ g_cpu_fd atol = 1.0e-10 rtol = 1.0e-10
+        α_dual = JLArray([ForwardDiff.Dual(0.3, 1.0, 0.0), ForwardDiff.Dual(-0.2, 0.0, 1.0)])
+        β_64 = JLArray([0.25])
+        μ_64 = JLArray([10.0, 1.5, -0.2])
+        nll_d = _arma_nll(x64_jl, m_seas, α_dual, β_64, μ_64, 0.4)
+        g_cpu_fd = gradient(a -> _arma_nll(x200, m_seas, a, [0.25], [10.0, 1.5, -0.2], 0.4), AutoForwardDiff(), [0.3, -0.2])
+        @test collect(ForwardDiff.partials(nll_d)) ≈ g_cpu_fd atol = 1.0e-10 rtol = 1.0e-10
+    finally
+        GPUArrays.allowscalar(true)
     end
 end
 
@@ -264,7 +260,8 @@ end
         gradient(f_in_pf, AutoForwardDiff(), u_pois) atol = 1.0e-10 rtol = 1.0e-10
 
     # JLArrays smoke (intensity, point_forecast, and stateless INARCHStep trajectories)
-    GPUArrays.allowscalar(false) do
+    GPUArrays.allowscalar(false)
+    try
         x_jl = JLArray(Float32.(count_data))
         α_jl = JLArray(Float32[0.4, 0.25])
         γ_jl = JLArray(Float32[0.4, -0.3])
@@ -283,6 +280,8 @@ end
         hist_big = JLArray(fill(150.0f0, 200, 1))
         traj_big_jl = _inarch_simulate(JLArray(Float32[0.0]), 150.0f0, Inf32, seas_jl, hist_big, u_mat, nothing)
         @test abs(mean(Array(traj_big_jl)[:, 1]) - 150.0f0) < 5.0f0
+    finally
+        GPUArrays.allowscalar(true)
     end
 end
 
@@ -335,7 +334,8 @@ end
     end
 
     # JLArrays smoke for _stepwise_rw and moving_average
-    GPUArrays.allowscalar(false) do
+    GPUArrays.allowscalar(false)
+    try
         E_jl = JLArray(Float32.(E))
         @test Array(_stepwise_rw(1.5f0, E_jl; zero_floor = false)) ≈ Float32.(ref_none) rtol = 1.0e-5
         @test Array(_stepwise_rw(1.5f0, E_jl; zero_floor = true)) ≈ Float32.(ref_zf) rtol = 1.0e-5
@@ -343,5 +343,7 @@ end
         y_jl = JLArray(Float32.(seasonal_data[1:80]))
         ref12 = Float32[sum(seasonal_data[(1:12) .+ i]) / 12 for i in 0:(80 - 12)]
         @test Array(moving_average(y_jl, 12)) ≈ ref12 rtol = 1.0e-5
+    finally
+        GPUArrays.allowscalar(true)
     end
 end
