@@ -94,12 +94,4 @@ end
     @test has_intervals(complex_forecast)
     @test has_trajectories(complex_forecast)
     @test all(complex_forecast.mean .> 0)  # Should be positive after inverse transform
-
-    # Test scoring on transformed forecasts
-    truth_vals = positive_seasonal[(end - 5):end]
-    complex_forecast_with_truth = add_truth(complex_forecast, truth_vals)
-
-    mae_complex = score([complex_forecast_with_truth], MAE())
-    @test mae_complex isa Float64
-    @test mae_complex >= 0
 end
