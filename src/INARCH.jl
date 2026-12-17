@@ -177,26 +177,84 @@ function _inarch_intensity(
     return λ_full[(p + 1):T_len]
 end
 
+const _INARCH_LANCZOS_C0 = 0.99999999999980993
+const _INARCH_LANCZOS_COEFFS = (
+    676.5203681218851,
+    -1259.1392167224028,
+    771.32342877765313,
+    -176.61502916214059,
+    12.507343278686905,
+    -0.13857109526572012,
+    9.9843695780195716e-6,
+    1.5056327351493116e-7,
+)
+
+@inline function _inarch_lanczos_S(zm1::Tf) where {Tf}
+    s = Tf(_INARCH_LANCZOS_C0)
+    @inbounds for k in 1:8
+        s += Tf(_INARCH_LANCZOS_COEFFS[k]) / (zm1 + Tf(k))
+    end
+    return s
+end
+
+@inline function _inarch_lanczos_S_diff(x::Tf, zm1::Tf) where {Tf}
+    d = zero(Tf)
+    @inbounds for k in 1:8
+        fk = Tf(k)
+        d += Tf(_INARCH_LANCZOS_COEFFS[k]) / ((zm1 + fk) * (zm1 + x + fk))
+    end
+    return -x * d
+end
+
 @inline function _inarch_loggamma_core(z::T) where {T <: Real}
     Tf = float(T)
     zm1 = Tf(z) - one(Tf)
-    x = Tf(0.99999999999980993) +
-        Tf(676.5203681218851) / (zm1 + Tf(1)) +
-        Tf(-1259.1392167224028) / (zm1 + Tf(2)) +
-        Tf(771.32342877765313) / (zm1 + Tf(3)) +
-        Tf(-176.61502916214059) / (zm1 + Tf(4)) +
-        Tf(12.507343278686905) / (zm1 + Tf(5)) +
-        Tf(-0.13857109526572012) / (zm1 + Tf(6)) +
-        Tf(9.9843695780195716e-6) / (zm1 + Tf(7)) +
-        Tf(1.5056327351493116e-7) / (zm1 + Tf(8))
     t = zm1 + Tf(7.5)
-    return Tf(0.9189385332046727) + (zm1 + Tf(0.5)) * log(t) - t + log(x)
+    return Tf(0.9189385332046727) + (zm1 + Tf(0.5)) * log(t) - t + log(_inarch_lanczos_S(zm1))
 end
 
 @inline function _inarch_loggamma(z::T) where {T <: Real}
     Tf = float(T)
     zf = Tf(z)
     return zf < Tf(0.5) ? _inarch_loggamma_core(zf + one(Tf)) - log(zf) : _inarch_loggamma_core(zf)
+end
+
+@inline function _inarch_log1p_minus_u(u::Tf) where {Tf}
+    if abs(u) < Tf(0.02)
+        u2 = u * u
+        return -u2 * (
+            Tf(0.5) - u * (
+                Tf(1 / 3) - u * (
+                    Tf(0.25) - u * (
+                        Tf(0.2) - u * (
+                            Tf(1 / 6) - u * (Tf(1 / 7) - u * Tf(0.125))
+                        )
+                    )
+                )
+            )
+        )
+    end
+    return log1p(u) - u
+end
+
+# Compute log(Gamma(x + ϕ) / (Gamma(ϕ) * ϕ^x)) without large-ϕ cancellation
+@inline function _inarch_nb_loggamma_norm(x::Tx, ϕ::Tp) where {Tx <: Real, Tp <: Real}
+    Tf = promote_type(float(Tx), float(Tp))
+    xf = Tf(x)
+    ϕf = Tf(ϕ)
+    if ϕf < one(Tf)
+        return _inarch_loggamma(xf + ϕf) - _inarch_loggamma(ϕf) - xf * log(ϕf)
+    end
+    tϕ = ϕf + Tf(6.5)
+    u = xf / tϕ
+    log1p_u = log1p(u)
+    term_main = tϕ * _inarch_log1p_minus_u(u) +
+        (xf - Tf(7)) * log1p_u +
+        xf * log1p(Tf(6.5) / ϕf)
+    zm1 = ϕf - one(Tf)
+    sϕ = _inarch_lanczos_S(zm1)
+    ds = _inarch_lanczos_S_diff(xf, zm1)
+    return term_main + log1p(ds / sϕ)
 end
 
 # Explicit arithmetic NLL avoids Distributions struct broadcasting that drops tangents
@@ -210,12 +268,12 @@ function _inarch_nll(
     x_sub = eltype(x) === El_x ? x[(model.p + 1):end] : El_x.(x[(model.p + 1):end])
     if model.nb
         ϕ_t = float(ϕ)
+        r = λ ./ ϕ_t
         return -sum(
-            _inarch_loggamma.(x_sub .+ ϕ_t) .-
-                _inarch_loggamma(ϕ_t) .-
-                _inarch_loggamma.(x_sub .+ one(El_x)) .+
-                ϕ_t .* log.(ϕ_t ./ (ϕ_t .+ λ)) .+
-                x_sub .* log.(λ ./ (ϕ_t .+ λ))
+            _inarch_nb_loggamma_norm.(x_sub, ϕ_t) .-
+                _inarch_loggamma.(x_sub .+ one(El_x)) .-
+                ϕ_t .* log1p.(r) .+
+                x_sub .* (log.(λ) .- log1p.(r))
         )
     else
         return sum(λ .- x_sub .* log.(λ) .+ _inarch_loggamma.(x_sub .+ one(El_x)))
