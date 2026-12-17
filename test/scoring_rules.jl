@@ -84,3 +84,17 @@ end
     @test score(fc, WIS(); by_horizon = true) ≈ expected
     @test score(fc, WIS(levels = [0.9])) ≈ mean([0.5 * 1 + 0.05 * is(5, 15, 0.9, 11), 0.5 * 6 + 0.05 * is(6, 16, 0.9, 17)])
 end
+
+@testitem "CRPS_trajectory computes the exact empirical CRPS" tags = [:scoring] begin
+    using Distributions: mean
+    fc = Forecast(
+        horizon = [1, 2],
+        mean = [2.0, 3.0],
+        trajectories = [1.0 3.0; 2.0 3.0; 3.0 3.0],
+        truth = [10.0, 5.0]
+    )
+    expected = [68 / 9, 2.0]
+    @test score(fc, CRPS_trajectory(); by_horizon = true) ≈ expected
+    @test score(fc, CRPS_trajectory()) ≈ mean(expected)
+    @test score(fc, CRPS_trajectory(); horizon = 1) ≈ 68 / 9
+end

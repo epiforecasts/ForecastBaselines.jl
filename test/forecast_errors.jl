@@ -125,3 +125,17 @@ end
     @test isempty(all_forecast_errors(no_truth, LogLoss()))
     @test_throws ArgumentError all_forecast_errors(no_truth, LogLoss(); missing_strategy = :error)
 end
+
+@testitem "Trajectory CRPS matches the empirical distribution CRPS" tags = [:scoring] begin
+    # Reference cases from issue #8: mean|X - y| - 0.5 * mean|X - X'|.
+    @test compute_error([1.0, 3.0, 2.0, 5.0], 2.0, CRPScore_trajectory()) ≈ 0.4375
+    @test compute_error([2.0], 5.0, CRPScore_trajectory()) ≈ 3.0
+    @test compute_error([3.0, 3.0, 3.0, 3.0], 5.0, CRPScore_trajectory()) ≈ 2.0
+    @test compute_error([1.0, 2.0, 3.0], 10.0, CRPScore_trajectory()) ≈ 68 / 9
+    @test compute_error([1.0, 2.0, 3.0], -5.0, CRPScore_trajectory()) ≈ 59 / 9
+
+    # Quantile-grid and uniform-grid variants.
+    @test compute_error([1.0, 2.0, 3.0, 4.0], 10.0, CRPScore_trajectory(alpha_seq = [0.5])) ≈ 7.5
+    @test compute_error([3.0, 3.0, 3.0, 3.0], 5.0, CRPScore_trajectory(n_points = 5)) ≈ 2.0
+    @test compute_error([1.0, 2.0, 3.0], 10.0, CRPScore_trajectory(n_points = 3)) ≈ 68 / 9
+end
