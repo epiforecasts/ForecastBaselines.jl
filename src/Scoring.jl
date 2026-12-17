@@ -401,8 +401,8 @@ Approximated using prediction intervals when full distribution unavailable.
 where F(x) is forecast CDF and 𝟙{y ≤ x} is empirical CDF.
 
 # Approximation Method
-Uses trapezoidal integration over quantile levels to approximate
-the continuous integral using available prediction intervals.
+Uses twice the mean quantile score across the available prediction interval
+bounds (and median, when provided) to approximate CRPS.
 """
 struct CRPS <: AbstractIntervalScoringRule
     levels::Union{Vector{Float64}, Nothing}

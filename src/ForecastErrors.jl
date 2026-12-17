@@ -227,10 +227,8 @@ function compute_error(target::Real, truth::Real, error::SignError)
     return sign(target - truth)
 end
 
-# Kept native: PinballError uses 2x scaling, whereas ScoringRules.quantile_score
-# uses 1x scaling on quantile vectors.
 function compute_error(target::Real, truth::Real, error::PinballError)
-    return 2 * ifelse(truth < target, (1 - error.alpha) * (target - truth), error.alpha * (truth - target))
+    return 2 * quantile_score([error.alpha], [target], truth)
 end
 
 function compute_error(
@@ -498,8 +496,8 @@ struct IntervalScore <: AbstractIntervalError end
 
 Continuous Ranked Probability Score for interval forecasts.
 
-Approximates CRPS using prediction intervals and median forecast.
-Integrates squared differences between forecast and empirical CDFs.
+Approximates CRPS from prediction intervals and optional median forecast using
+twice the mean quantile score across the available quantile levels.
 
 Proper scoring rule for probabilistic forecasts represented as quantiles.
 """
@@ -529,30 +527,21 @@ function compute_error(target::ForecastInterval, truth::Real, error::IntervalSco
     return interval_score.(target.lower, target.upper, truth, target.levels)
 end
 
-# Kept native: ScoringRules.jl has no interval-based CRPS approximation.
 function compute_error(
         target::ForecastInterval,
         target_median::Union{Real, Nothing},
         truth::Real,
         error::CRPScore
     )
-    med = !isnothing(target_median)
-    y_seq = [reverse(target.lower); ifelse(med, target_median, []); target.upper]
-    alpha = (1 .- target.levels) ./ 2
-    alpha = [reverse(alpha); ifelse(med, 0.5, []); 1 .- alpha]
-
-    out = 0.0
-    for i in 1:(length(y_seq) - 1)
-        if y_seq[i + 1] < truth
-            out += alpha[i] * (y_seq[i + 1] - y_seq[i])
-        elseif y_seq[i] > truth
-            out += (1 - alpha[i]) * (y_seq[i + 1] - y_seq[i])
-        else
-            out += alpha[i] * (truth - y_seq[i])
-            out += (1 - alpha[i]) * (y_seq[i + 1] - truth)
-        end
+    half_tail = (1 .- target.levels) ./ 2
+    if isnothing(target_median)
+        y_seq = vcat(reverse(target.lower), target.upper)
+        alpha = vcat(reverse(half_tail), 1 .- half_tail)
+    else
+        y_seq = vcat(reverse(target.lower), target_median, target.upper)
+        alpha = vcat(reverse(half_tail), 0.5, 1 .- half_tail)
     end
-    return out
+    return 2 * quantile_score(alpha, y_seq, truth)
 end
 
 
@@ -778,8 +767,6 @@ Compute trajectory forecast errors.
 
 Evaluates probabilistic forecast accuracy using full trajectory information.
 """
-# Kept native: LogLoss uses exact-match empirical mass with an additive
-# offset, whereas ScoringRules.logs uses a Gaussian KDE without an offset.
 function compute_error(target::Vector{Float64}, truth::Real, error::LogLoss)
     n_trajectories = length(target)
     return -log(mean(target .== truth) + error.offset)
