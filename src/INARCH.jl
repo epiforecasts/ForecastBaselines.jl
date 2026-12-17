@@ -264,7 +264,7 @@ function _inarch_nll(
         x::AbstractVector, model::INARCHModel
     )
     λ = _inarch_intensity(β0, α, γ, x, model.s, model.k)
-    El_x = typeof(float(ForwardDiff.value(zero(eltype(λ)))))
+    El_x = float(eltype(x))
     x_sub = eltype(x) === El_x ? x[(model.p + 1):end] : El_x.(x[(model.p + 1):end])
     if model.nb
         ϕ_t = float(ϕ)
