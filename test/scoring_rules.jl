@@ -85,6 +85,15 @@ end
     @test score(fc, WIS(levels = [0.9])) ≈ mean([0.5 * 1 + 0.05 * is(5, 15, 0.9, 11), 0.5 * 6 + 0.05 * is(6, 16, 0.9, 17)])
 end
 
+@testitem "CRPS computes quantile-score CRPS from intervals" setup = [ScoringFixtures] tags = [:scoring] begin
+    using Distributions: mean
+    fc = interval_forecast_fixture()
+    expected = [0.8, 3.8]
+    @test score(fc, CRPS(); by_horizon = true) ≈ expected
+    @test score(fc, CRPS()) ≈ mean(expected)
+    @test score(fc, CRPS(); horizon = 2) ≈ 3.8
+end
+
 @testitem "CRPS_trajectory computes the exact empirical CRPS" tags = [:scoring] begin
     using Distributions: mean
     fc = Forecast(

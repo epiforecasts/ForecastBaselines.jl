@@ -108,6 +108,28 @@ end
     end
 end
 
+@testitem "Interval CRPScore matches quantile-score CRPS" tags = [:scoring] begin
+    interval = ForecastInterval([8.0, 5.0], [12.0, 15.0], [0.5, 0.9])
+    # Quantile levels [0.05, 0.25, 0.5, 0.75, 0.95] at [5, 8, 10, 12, 15] vs truth 11.
+    @test compute_error(interval, 10.0, 11.0, CRPScore()) ≈ 0.8
+    # Without median: levels [0.05, 0.25, 0.75, 0.95] at [5, 8, 12, 15] vs truth 11.
+    @test compute_error(interval, nothing, 11.0, CRPScore()) ≈ 0.75
+    # Truth above the widest upper bound (17 > 15) must include the tail penalty.
+    @test compute_error(interval, 10.0, 17.0, CRPScore()) ≈ 4.8
+
+    fc = Forecast(
+        horizon = [1, 2],
+        mean = [10.0, 10.0],
+        median = [10.0, 11.0],
+        intervals = [
+            interval,
+            ForecastInterval([9.0, 6.0], [13.0, 16.0], [0.5, 0.9]),
+        ],
+        truth = [11.0, 17.0]
+    )
+    @test all_forecast_errors(fc, CRPScore()) ≈ [0.8, 3.8]
+end
+
 @testitem "Trajectory errors" tags = [:scoring] begin
     trajectories = [1.0 2.0; 2.0 3.0; 3.0 4.0; 4.0 5.0]
     # LogLoss is minus the log of the share of samples equal to the truth, plus an offset
