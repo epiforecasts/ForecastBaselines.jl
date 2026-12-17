@@ -91,26 +91,26 @@ forecasts = Dict(
 nothing # hide
 ```
 
-Each forecast holds one [`ForecastInterval`](@ref) per horizon, with the bounds for every level. The function below averages, over all forecasts and horizons, the absolute error of the point forecast, the interval score of the 80% interval and how often that interval contains the observation.
+Each forecast holds a median and one [`ForecastInterval`](@ref) per horizon, with the bounds for every level, so each horizon is a quantile forecast. Twice the mean of ScoringRules' `quantile_score` over these quantiles is the weighted interval score, which scores the median and the intervals together.
 
 ```@example guide
-using ScoringRules: interval_score
+using ScoringRules: quantile_score
 
-function evaluate(forecasts; level = 0.8)
-    abs_error, int_score, covered = Float64[], Float64[], Bool[]
-    for fc in forecasts, h in eachindex(fc.horizon)
-        interval = fc.intervals[h]
-        k = findfirst(==(level), interval.levels)
-        lower, upper, obs = interval.lower[k], interval.upper[k], fc.truth[h]
-        push!(abs_error, abs(fc.mean[h] - obs))
-        push!(int_score, interval_score(lower, upper, obs, level))
-        push!(covered, lower <= obs <= upper)
-    end
-    average(x) = round(sum(x) / length(x); digits = 2)
-    return (mae = average(abs_error), interval_score = average(int_score), coverage = average(covered))
+function wis(fc, h)
+    interval = fc.intervals[h]
+    tail = (1 .- interval.levels) ./ 2
+    levels = [tail; 0.5; 1 .- tail]
+    quantiles = [interval.lower; fc.median[h]; interval.upper]
+    return 2 * quantile_score(levels, quantiles, fc.truth[h])
 end
 
-[name => evaluate(forecasts[name]) for (name, _) in models]
+mean_wis(forecasts) = round(
+    sum(wis(fc, h) for fc in forecasts for h in eachindex(fc.horizon)) /
+        sum(length(fc.horizon) for fc in forecasts);
+    digits = 2
+)
+
+[name => mean_wis(forecasts[name]) for (name, _) in models]
 ```
 
-Lower is better for the mean absolute error and the interval score, and a well-calibrated 80% interval contains about 80% of the observations. ETS, the only one of the three models with a seasonal component, does best on all three.
+Lower is better. ETS, the only one of the three models with a seasonal component, scores best.
