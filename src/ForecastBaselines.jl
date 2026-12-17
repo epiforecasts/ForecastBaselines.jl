@@ -1,11 +1,12 @@
 module ForecastBaselines
 
 using ADTypes: AutoForwardDiff
-using Adapt: Adapt
+using Adapt: Adapt, adapt
 using ComposableRecurrences: ComposableRecurrences, Convolution, PerStratum, Recurrence,
-    TimeVarying, Transform, window_sums
+    Resume, TimeVarying, Trace, Transform, window_sums
 using Dates: Dates, Date, DatePeriod, DateTime, Time, TimePeriod, TimeType, Week
-using DifferentiationInterface: DifferentiationInterface
+using DifferentiationInterface: DifferentiationInterface, prepare_gradient,
+    value_and_gradient
 using Distributions: Distributions, ContinuousUnivariateDistribution, Distribution,
     Gamma, NegativeBinomial, Normal, Poisson, TDist, Uniform, logpdf, mean, median,
     quantile, std, truncated, var
