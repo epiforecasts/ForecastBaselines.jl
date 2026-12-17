@@ -20,11 +20,60 @@ Generate next step in trajectory simulation with positivity corrections.
 
 Used internally by `interval_forecast` for trajectory-based prediction intervals.
 """
-function make_step(d::ContinuousUnivariateDistribution, from::Float64, truncate::Bool, clip::Bool)
-    if truncate
-        return from + rand(truncated(d, -from, Inf))
+_make_rng(seed::Nothing) = Random.default_rng()
+_make_rng(seed::Integer) = MersenneTwister(seed)
+
+# Zero-field ReLU used by parameterless `Transform(_relu)` in stepwise recurrences.
+_relu(v) = max(v, zero(v))
+
+function _stepwise_rw(x0::Real, E::AbstractMatrix; zero_floor::Bool = false)
+    T = eltype(E)
+    N = size(E, 1)
+    hist = fill!(similar(E, T, N, 1), T(x0))
+    kern = fill!(similar(E, T, 1), one(T))
+    r = if zero_floor
+        Recurrence(kern; modifiers = (Transform(_relu),))
     else
-        out = from + rand(d)
+        Recurrence(kern)
+    end
+    return r(; history = hist, add = E)
+end
+
+function make_step(
+        rng::AbstractRNG, d::ContinuousUnivariateDistribution,
+        from::Float64, truncate::Bool, clip::Bool
+    )
+    if truncate
+        return from + rand(rng, truncated(d, -from, Inf))
+    else
+        out = from + rand(rng, d)
+        if clip && (out < 0)
+            return 0.0
+        else
+            return out
+        end
+    end
+end
+
+function make_step(d::ContinuousUnivariateDistribution, from::Float64, truncate::Bool, clip::Bool)
+    return make_step(Random.default_rng(), d, from, truncate, clip)
+end
+
+function make_step(
+        rng::AbstractRNG, d::Vector{Float64},
+        from::Float64, truncate::Bool, clip::Bool
+    )
+    if truncate
+        valid_errors = d[d .>= -from]
+        if isempty(valid_errors)
+            return 0.0
+        end
+        return from + sample(rng, valid_errors)
+    else
+        if isempty(d)
+            return 0.0
+        end
+        out = from + sample(rng, d)
         if clip && (out < 0)
             return 0.0
         else
@@ -34,23 +83,7 @@ function make_step(d::ContinuousUnivariateDistribution, from::Float64, truncate:
 end
 
 function make_step(d::Vector{Float64}, from::Float64, truncate::Bool, clip::Bool)
-    if truncate
-        valid_errors = d[d .>= -from]
-        if isempty(valid_errors)
-            return 0.0
-        end
-        return from + sample(d[d .>= -from])
-    else
-        if isempty(d)
-            return 0.0
-        end
-        out = from + sample(d)
-        if clip && (out < 0)
-            return 0.0
-        else
-            return out
-        end
-    end
+    return make_step(Random.default_rng(), d, from, truncate, clip)
 end
 
 """
@@ -145,8 +178,7 @@ function interval_forecast(
     all(0 .< levels .< 1.0) || throw(ArgumentError("Levels must be between 0 and 1"))
     all(horizon .> 0) || throw(ArgumentError("Horizons must be positive"))
 
-    # Setting seed if specified
-    Random.seed!(method.seed)
+    rng = _make_rng(method.seed)
 
     # Create point forecasts
     fc_point = point_forecast(fitted, horizon)
@@ -184,14 +216,27 @@ function interval_forecast(
     clip = method.positivity_correction == :zero_floor
 
     # Generate trajectories here
-    trajectories = zeros(method.n_trajectories, maximum(horizon))
-    trajectories[:, 1] = [make_step(error_distribution[1], fc_point[1], truncated, clip) for _ in 1:method.n_trajectories]
-
-    for i in 2:maximum(horizon)
-        if method.stepwise
-            trajectories[:, i] = [make_step(error_distribution[1], from, truncated, clip) for from in trajectories[:, i - 1]]
+    h_max = maximum(horizon)
+    if method.stepwise && !truncated
+        d1 = error_distribution[1]
+        E = if d1 isa ContinuousUnivariateDistribution
+            rand(rng, d1, method.n_trajectories, h_max)
+        elseif isempty(d1)
+            zeros(method.n_trajectories, h_max)
         else
-            trajectories[:, i] = [make_step(error_distribution[1], fc_point[i], truncated, clip) for _ in 1:method.n_trajectories]
+            sample(rng, d1, (method.n_trajectories, h_max))
+        end
+        trajectories = _stepwise_rw(fc_point[1], E; zero_floor = clip)
+    else
+        trajectories = zeros(method.n_trajectories, h_max)
+        trajectories[:, 1] = [make_step(rng, error_distribution[1], fc_point[1], truncated, clip) for _ in 1:method.n_trajectories]
+
+        for i in 2:h_max
+            if method.stepwise
+                trajectories[:, i] = [make_step(rng, error_distribution[1], from, truncated, clip) for from in trajectories[:, i - 1]]
+            else
+                trajectories[:, i] = [make_step(rng, error_distribution[1], fc_point[i], truncated, clip) for _ in 1:method.n_trajectories]
+            end
         end
     end
 
@@ -199,9 +244,6 @@ function interval_forecast(
         trajectories[trajectories .< 0] .= 0.0
         fc_point[fc_point .< 0] .= 0.0
     end
-
-    # Removing the seed
-    Random.seed!(nothing)
 
     # Select only relevant horizons
     trajectories = trajectories[:, horizon]

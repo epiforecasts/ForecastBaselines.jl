@@ -2,123 +2,222 @@
 ### ARMA(p, q) ###
 ##################
 
+# Built-in deterministic mean functors that subtype `Function` so `model.μ isa Function`
+# remains true while enabling static dispatch and scalar-indexing-free array evaluation.
+struct _ARMAConstMean <: Function end
+(::_ARMAConstMean)(θ, t) = θ[1]
+
+struct _ARMATrendMean <: Function end
+(::_ARMATrendMean)(θ, t) = θ[1] + θ[2] * t
+
+struct _ARMASeasonalMean <: Function
+    s::Float64
+end
+function (m::_ARMASeasonalMean)(θ, t)
+    ω = (2π / m.s) * t
+    return θ[1] + θ[2] * sin(ω) + θ[3] * cos(ω)
+end
+
+struct _ARMASeasonalTrendMean <: Function
+    s::Float64
+end
+function (m::_ARMASeasonalTrendMean)(θ, t)
+    ω = (2π / m.s) * t
+    return θ[1] + θ[2] * sin(ω) + θ[3] * cos(ω) + θ[4] * t
+end
+
+function _arma_mean(::_ARMAConstMean, μ_pars::Vector, tseq::AbstractUnitRange{Int})
+    return fill(float(μ_pars[1]), length(tseq))
+end
+
+function _arma_mean(::_ARMATrendMean, μ_pars::Vector, tseq::AbstractUnitRange{Int})
+    T = float(eltype(μ_pars))
+    μ1, μ2 = T(μ_pars[1]), T(μ_pars[2])
+    out = Vector{T}(undef, length(tseq))
+    @inbounds for (i, t) in enumerate(tseq)
+        out[i] = μ1 + μ2 * t
+    end
+    return out
+end
+
+function _arma_mean(m::_ARMASeasonalMean, μ_pars::Vector, tseq::AbstractUnitRange{Int})
+    T = float(eltype(μ_pars))
+    μ1, μ2, μ3 = T(μ_pars[1]), T(μ_pars[2]), T(μ_pars[3])
+    inv_s = 2π / m.s
+    out = Vector{T}(undef, length(tseq))
+    @inbounds for (i, t) in enumerate(tseq)
+        ω = inv_s * t
+        out[i] = μ1 + μ2 * sin(ω) + μ3 * cos(ω)
+    end
+    return out
+end
+
+function _arma_mean(m::_ARMASeasonalTrendMean, μ_pars::Vector, tseq::AbstractUnitRange{Int})
+    T = float(eltype(μ_pars))
+    μ1, μ2, μ3, μ4 = T(μ_pars[1]), T(μ_pars[2]), T(μ_pars[3]), T(μ_pars[4])
+    inv_s = 2π / m.s
+    out = Vector{T}(undef, length(tseq))
+    @inbounds for (i, t) in enumerate(tseq)
+        ω = inv_s * t
+        out[i] = μ1 + μ2 * sin(ω) + μ3 * cos(ω) + μ4 * t
+    end
+    return out
+end
+
+# Generic AbstractVector / device-array methods (no scalar indexing on μ_pars).
+function _arma_mean(::_ARMAConstMean, μ_pars::AbstractVector, tseq::AbstractUnitRange{Int})
+    T = float(eltype(μ_pars))
+    X = fill!(similar(μ_pars, T, length(tseq), 1), one(T))
+    return X * μ_pars
+end
+
+function _arma_mean(::_ARMATrendMean, μ_pars::AbstractVector, tseq::AbstractUnitRange{Int})
+    T = float(eltype(μ_pars))
+    n = length(tseq)
+    X_host = Matrix{T}(undef, n, 2)
+    @inbounds for (i, t) in enumerate(tseq)
+        X_host[i, 1] = one(T)
+        X_host[i, 2] = T(t)
+    end
+    X = copyto!(similar(μ_pars, T, n, 2), X_host)
+    return X * μ_pars
+end
+
+function _arma_mean(m::_ARMASeasonalMean, μ_pars::AbstractVector, tseq::AbstractUnitRange{Int})
+    T = float(eltype(μ_pars))
+    n = length(tseq)
+    inv_s = 2π / m.s
+    X_host = Matrix{T}(undef, n, 3)
+    @inbounds for (i, t) in enumerate(tseq)
+        ω = inv_s * t
+        X_host[i, 1] = one(T)
+        X_host[i, 2] = T(sin(ω))
+        X_host[i, 3] = T(cos(ω))
+    end
+    X = copyto!(similar(μ_pars, T, n, 3), X_host)
+    return X * μ_pars
+end
+
+function _arma_mean(m::_ARMASeasonalTrendMean, μ_pars::AbstractVector, tseq::AbstractUnitRange{Int})
+    T = float(eltype(μ_pars))
+    n = length(tseq)
+    inv_s = 2π / m.s
+    X_host = Matrix{T}(undef, n, 4)
+    @inbounds for (i, t) in enumerate(tseq)
+        ω = inv_s * t
+        X_host[i, 1] = one(T)
+        X_host[i, 2] = T(sin(ω))
+        X_host[i, 3] = T(cos(ω))
+        X_host[i, 4] = T(t)
+    end
+    X = copyto!(similar(μ_pars, T, n, 4), X_host)
+    return X * μ_pars
+end
+
+function _arma_mean(μ_func::Function, μ_pars::AbstractVector, tseq::AbstractUnitRange{Int})
+    T = float(eltype(μ_pars))
+    out = Vector{T}(undef, length(tseq))
+    @inbounds for (i, t) in enumerate(tseq)
+        out[i] = T(μ_func(μ_pars, t))
+    end
+    return out
+end
+
 """
     ARMAModel(p::Int, q::Int, μ::Function, μDim::Int)
-    ARMAModel(;p::Int, q::Int, s::Int = 0, trend::Bool = false)
+    ARMAModel(; p::Int, q::Int, s::Int = 0, trend::Bool = false)
 
-Autoregressive Moving Average model of order (p, q).
+Autoregressive Moving Average model of order `(p, q)`.
 
 The ARMA(p, q) model follows the specification:
-X_t - μ_t = ϵ_t + ∑_{i=1}^p α_i (X_{t-i} - μ_{t-i}) + ∑_{i=1}^q β_i ϵ_{t-i}
-
-where μ_t = μ(t, θ) is a deterministic trend/seasonal function.
+`X_t - μ_t = ϵ_t + ∑_{i=1}^p α_i (X_{t-i} - μ_{t-i}) + ∑_{j=1}^q β_j ϵ_{t-j}`,
+where `μ_t = μ(θ, t)` is a deterministic trend or seasonal function.
 
 # Arguments
-- `p::Int`: Autoregressive order (number of lagged observations)
-- `q::Int`: Moving average order (number of lagged forecast errors)
-- `μ::Function`: Mean function μ(θ, t) where θ are parameters and t is time
-- `μDim::Int`: Number of parameters in the mean function
+- `p::Int`: Autoregressive order (number of lagged observations).
+- `q::Int`: Moving average order (number of lagged forecast errors).
+- `μ::Function`: Mean function `μ(θ, t)` where `θ` are parameters and `t` is time.
+- `μDim::Int`: Number of parameters in the mean function.
 
-# Convenience Constructor Arguments
-- `p::Int`: Autoregressive order
-- `q::Int`: Moving average order  
-- `s::Int = 0`: Seasonal period (0 for no seasonality)
-- `trend::Bool = false`: Include linear trend
-
-# Examples
-```julia
-# ARMA(2,1) with constant mean
-model = ARMAModel(p=2, q=1)
-
-# ARMA(1,1) with trend
-model = ARMAModel(p=1, q=1, trend=true)
-
-# ARMA(2,1) with seasonal period 12
-model = ARMAModel(p=2, q=1, s=12)
-
-# Custom mean function
-μ_func = (θ, t) -> θ[1] + θ[2]*cos(2π*t/365)
-model = ARMAModel(1, 1, μ_func, 2)
-```
-
-# Mean Function Specifications
-- **Constant**: μ(θ, t) = θ[1]
-- **Trend**: μ(θ, t) = θ[1] + θ[2]*t  
-- **Seasonal**: μ(θ, t) = θ[1] + θ[2]*sin(2π*t/s) + θ[3]*cos(2π*t/s)
-- **Seasonal + Trend**: μ(θ, t) = θ[1] + θ[2]*sin(2π*t/s) + θ[3]*cos(2π*t/s) + θ[4]*t
+# Keyword Arguments
+- `p::Int`: Autoregressive order.
+- `q::Int`: Moving average order.
+- `s::Int = 0`: Seasonal period (`0` for no seasonality).
+- `trend::Bool = false`: Include a linear trend.
 """
-struct ARMAModel <: AbstractBaselineModel
+struct ARMAModel{F <: Function} <: AbstractBaselineModel
     p::Int
     q::Int
-    μ::Function
+    μ::F
     μDim::Int
-    function ARMAModel(p::Int, q::Int, μ::T1, μDim::Int) where {T1 <: Function}
-        ((p >= 0) && (q >= 0)) || throw(ArgumentError("Model orders must be non-negative"))
-        (μDim >= 0) || throw(ArgumentError("Number of trend parameters must be non-negative"))
-        return new(p, q, μ, μDim)
+    function ARMAModel(p::Int, q::Int, μ::F, μDim::Int) where {F <: Function}
+        ((p >= 0) && (q >= 0)) || throw(ArgumentError("Model orders must be non-negative"))
+        (μDim >= 0) || throw(ArgumentError("Number of trend parameters must be non-negative"))
+        return new{F}(p, q, μ, μDim)
     end
 end
 
 function ARMAModel(; p::Int, q::Int, s::Int = 0, trend::Bool = false)
-    if s == 0
+    return if s == 0
         if trend
-            μ = (θ, t) -> θ[1] + θ[2] * t
-            μDim = 2
+            return ARMAModel(p, q, _ARMATrendMean(), 2)
         else
-            μ = (θ, t) -> θ[1]
-            μDim = 1
+            return ARMAModel(p, q, _ARMAConstMean(), 1)
         end
     else
         if trend
-            μ = (θ, t) -> θ[1] + θ[2] * sin(t / s * 2 * π) + θ[3] * cos(t / s * 2 * π) + θ[4] * t
-            μDim = 4
+            return ARMAModel(p, q, _ARMASeasonalTrendMean(Float64(s)), 4)
         else
-            μ = (θ, t) -> θ[1] + θ[2] * sin(t / s * 2 * π) + θ[3] * cos(t / s * 2 * π)
-            μDim = 3
+            return ARMAModel(p, q, _ARMASeasonalMean(Float64(s)), 3)
         end
     end
-    return ARMAModel(p, q, μ, μDim)
 end
 
 """
     ARMAParameter(α, β, μ, σ²)
 
-Parameters for fitted ARMA model.
+Parameters for a fitted ARMA model.
 
 # Fields
-- `α::Vector{Float64}`: Autoregressive coefficients [α₁, α₂, ..., αₚ]
-- `β::Vector{Float64}`: Moving average coefficients [β₁, β₂, ..., βₑ]  
-- `μ::Vector{Float64}`: Mean function parameters
-- `σ²::Float64`: Innovation variance (must be non-negative)
+- `α::V`: Autoregressive coefficients `[α₁, α₂, ..., αₚ]`.
+- `β::V`: Moving average coefficients `[β₁, β₂, ..., β_q]`.
+- `μ::V`: Mean function parameters.
+- `σ²::T`: Innovation variance (must be non-negative).
 """
-struct ARMAParameter <: AbstractModelParameters
-    α::Vector{Float64}
-    β::Vector{Float64}
-    μ::Vector{Float64}
-    σ²::Float64
-    function ARMAParameter(α, β, μ, σ²)
+struct ARMAParameter{T <: Real, V <: AbstractVector{T}} <: AbstractModelParameters
+    α::V
+    β::V
+    μ::V
+    σ²::T
+    function ARMAParameter(
+            α::AbstractVector, β::AbstractVector, μ::AbstractVector, σ²::Real
+        )
         (σ² >= 0) || throw(ArgumentError("Variance cannot be negative"))
-        return new(Float64.(α), Float64.(β), Float64.(μ), Float64(σ²))
+        T = float(promote_type(eltype(α), eltype(β), eltype(μ), typeof(σ²)))
+        α_c = eltype(α) === T ? α : T.(α)
+        β_c = eltype(β) === T ? β : T.(β)
+        μ_c = eltype(μ) === T ? μ : T.(μ)
+        V = promote_type(typeof(α_c), typeof(β_c), typeof(μ_c))
+        return new{T, V}(convert(V, α_c), convert(V, β_c), convert(V, μ_c), T(σ²))
     end
 end
 
+function Adapt.adapt_structure(to, p::ARMAParameter)
+    return ARMAParameter(
+        Adapt.adapt(to, p.α),
+        Adapt.adapt(to, p.β),
+        Adapt.adapt(to, p.μ),
+        Adapt.adapt(to, p.σ²)
+    )
+end
+
 """
-    ARMAEstimationSetting(;ensure_stability::Bool = true)
+    ARMAEstimationSetting(; ensure_stability::Bool = true)
 
 Settings for ARMA model estimation.
 
 # Fields
-- `ensure_stability::Bool`: If true, constrains parameters to ensure stationarity and invertibility
-
-When `ensure_stability = true`:
-- AR parameters are constrained so all characteristic equation roots lie outside unit circle
-- MA parameters are constrained so all characteristic equation roots lie outside unit circle
-- This ensures the model is both stationary and invertible
-
-When `ensure_stability = false`:
-- No parameter constraints are imposed during estimation
-- Model may be non-stationary or non-invertible
-- Useful for exploratory analysis or when theory suggests non-stationarity
+- `ensure_stability::Bool`: Constrain parameters to ensure stationarity and invertibility.
 """
 struct ARMAEstimationSetting <: AbstractEstimationSetting
     ensure_stability::Bool
@@ -133,300 +232,328 @@ end
 Container for a fitted ARMA model.
 
 # Fields
-- `x::Vector{Float64}`: Original time series data
-- `model::ARMAModel`: Model specification
-- `par::ARMAParameter`: Estimated parameters
-- `estimation_setting::ARMAEstimationSetting`: Estimation settings used
-- `temporal_info::TemporalInfo`: Temporal metadata
-
-This struct contains all information needed for forecasting and analysis.
+- `x::VX`: Original time series data.
+- `model::M`: Model specification.
+- `par::ARMAParameter{T, V}`: Estimated parameters.
+- `estimation_setting::ARMAEstimationSetting`: Estimation settings used.
+- `temporal_info::TemporalInfo`: Temporal metadata.
+- `optimisation::Union{OptimisationInfo, Nothing}`: Convergence details from fitting.
 """
-struct ARMAFitted <: AbstractFittedModel
-    x::Vector{Float64}
-    model::ARMAModel
-    par::ARMAParameter
+struct ARMAFitted{M <: ARMAModel, T <: Real, V <: AbstractVector{T}, VX <: AbstractVector} <: AbstractFittedModel
+    x::VX
+    model::M
+    par::ARMAParameter{T, V}
     estimation_setting::ARMAEstimationSetting
     temporal_info::TemporalInfo
     optimisation::Union{OptimisationInfo, Nothing}
     function ARMAFitted(
-            x, model::ARMAModel, par::ARMAParameter,
+            x::AbstractVector, model::M, par::ARMAParameter{T, V},
             estimation_setting::ARMAEstimationSetting,
             temporal_info::TemporalInfo = TemporalInfo(),
             optimisation::Union{OptimisationInfo, Nothing} = nothing
+        ) where {M <: ARMAModel, T <: Real, V <: AbstractVector{T}}
+        x_store = eltype(x) <: AbstractFloat ? x : float.(x)
+        return new{M, T, V, typeof(x_store)}(
+            x_store, model, par, estimation_setting, temporal_info, optimisation
         )
-        if !(x isa Vector{Float64})
-            x = Float64.(x)
-        end
-        return new(x, model, par, estimation_setting, temporal_info, optimisation)
     end
 end
 
 """
-    ARMAtoMA(α::Vector{Float64}, β::Vector{Float64}, iMax::Int = 100) -> Vector{Float64}
+    ARMAtoMA(α::AbstractVector, β::AbstractVector, iMax::Int = 100) -> AbstractVector
 
-Convert ARMA(p,q) representation to MA(∞) representation.
-
-# Arguments
-- `α::Vector{Float64}`: AR coefficients [α₁, α₂, ..., αₚ]
-- `β::Vector{Float64}`: MA coefficients [β₁, β₂, ..., βₑ]
-- `iMax::Int = 100`: Maximum number of MA coefficients to compute
-
-# Returns
-- `Vector{Float64}`: MA(∞) coefficients [ψ₁, ψ₂, ..., ψ_{iMax}]
-
-# Example
-```julia
-α = [0.5, -0.3]  # AR(2) coefficients
-β = [0.2]        # MA(1) coefficient  
-ψ = ARMAtoMA(α, β, 10)  # First 10 MA coefficients
-```
+Convert ARMA(p, q) coefficients to the first `iMax` MA(∞) impulse-response weights
+`[ψ₁, ψ₂, ..., ψ_{iMax}]` satisfying `ψ_j = β_j + ∑_{i=1}^p α_i ψ_{j-i}` with `ψ_0 = 1`.
 """
 function ARMAtoMA(
-        α::Vector{Float64},
-        β::Vector{Float64},
+        α::AbstractVector,
+        β::AbstractVector,
         iMax::Int = 100
     )
-    ψ = zeros(iMax)
+    iMax >= 0 || throw(ArgumentError("iMax must be non-negative"))
+    T = float(promote_type(eltype(α), eltype(β)))
     p = length(α)
     q = length(β)
-    M = maximum([p, q + 1])
-    # Make α and β the same length
-    a = [α; zeros(M - p)]
-    b = [β; zeros(M - q)]
-    for j in 1:(M - 1)
-        ψ[j] = b[j] + sum(a[1:(j - 1)] .* ψ[(j - 1):-1:1]) + a[j]
+    proto = p > 0 ? α : β
+    iMax == 0 && return similar(proto, T, 0)
+
+    n_copy = min(q, iMax)
+    add_vec = if n_copy == iMax
+        T.(β[1:iMax])
+    elseif n_copy == 0
+        fill!(similar(proto, T, iMax), zero(T))
+    else
+        vcat(T.(β[1:n_copy]), fill!(similar(proto, T, iMax - n_copy), zero(T)))
     end
-    for j in M:iMax
-        if j == p
-            ψ[j] = sum(a[1:(p - 1)] .* ψ[(j - 1):-1:1]) + a[p]
-        else
-            ψ[j] = sum(a[1:p] .* ψ[(j - 1):-1:(j - p)])
-        end
+
+    p == 0 && return add_vec
+
+    hist = if p == 1
+        fill!(similar(α, T, 1), one(T))
+    else
+        vcat(fill!(similar(α, T, p - 1), zero(T)), fill!(similar(α, T, 1), one(T)))
     end
-    return ψ
+    return Recurrence(T.(α))(; history = hist, add = add_vec)
 end
 
-function ARMAθ2par(θ::Vector{Float64}, model::ARMAModel)
+function ARMAθ2par(θ::AbstractVector, model::ARMAModel)
     p = model.p
     q = model.q
     return ARMAParameter(θ[1:p], θ[(p + 1):(p + q)], θ[(p + q + 1):(end - 1)], θ[end])
 end
 
 function ARMApar2θ(par::ARMAParameter, model::ARMAModel)
-    return [par.α; par.β; par.μ; par.σ²]
+    return vcat(par.α, par.β, par.μ, [par.σ²])
 end
 
 """
-    is_stationary(α::Vector{Float64}; tolerance::Float64 = 1e-10) -> Bool
+    is_stationary(α::AbstractVector; tolerance::Float64 = 1e-10) -> Bool
 
-Check if AR polynomial corresponds to a stationary process.
-
-Tests whether all roots of the characteristic equation 1 - α₁z - α₂z² - ... - αₚzᵖ = 0
-lie outside the unit circle.
-
-# Arguments
-- `α::Vector{Float64}`: AR coefficients
-- `tolerance::Float64 = 1e-10`: Numerical tolerance for root magnitude checking
-
-# Returns
-- `Bool`: true if stationary, false otherwise
-```
+Check whether all roots of the AR characteristic polynomial
+`1 - α₁ z - α₂ z² - ... - αₚ zᵖ = 0` lie outside the unit circle.
 """
-function is_stationary(α::Vector{Float64}; tolerance::Float64 = 1.0e-10)
+function is_stationary(α::AbstractVector; tolerance::Float64 = 1.0e-10)
     p = length(α)
     p == 0 && return true
     if p == 1
         return abs(α[1]) < 1 - tolerance
     end
-
-    coeffs = [1.0; -α]
+    coeffs = [1.0; -Float64.(α)]
     roots = Polynomials.roots(Polynomials.Polynomial(coeffs))
     return all(abs.(roots) .> 1 + tolerance)
 end
 
 """
-    is_invertible(β::Vector{Float64}; tolerance::Float64 = 1e-10) -> Bool
+    is_invertible(β::AbstractVector; tolerance::Float64 = 1e-10) -> Bool
 
-Check if MA polynomial corresponds to an invertible process.
-
-Tests whether all roots of the characteristic equation 1 + β₁z + β₂z² + ... + βₑzᵍ = 0
-lie outside the unit circle.
-
-# Arguments
-- `β::Vector{Float64}`: MA coefficients
-- `tolerance::Float64 = 1e-10`: Numerical tolerance for root magnitude checking
-
-# Returns
-- `Bool`: true if invertible, false otherwise
-
-# Example
-```julia
-β₁ = [0.3, -0.2]     # Typically invertible  
-β₂ = [1.5, 0.1]      # Non-invertible
-is_invertible(β₁)    # true
-is_invertible(β₂)    # false
-```
+Check whether all roots of the MA characteristic polynomial
+`1 + β₁ z + β₂ z² + ... + β_q z^q = 0` lie outside the unit circle.
 """
-function is_invertible(β::Vector{Float64}; tolerance::Float64 = 1.0e-10)
+function is_invertible(β::AbstractVector; tolerance::Float64 = 1.0e-10)
     q = length(β)
     q == 0 && return true
     if q == 1
         return abs(β[1]) < 1 - tolerance
     end
-    coeffs = [1.0; β]
+    coeffs = [1.0; Float64.(β)]
     roots = Polynomials.roots(Polynomials.Polynomial(coeffs))
-
     return all(abs.(roots) .> 1 + tolerance)
 end
 
 """
-    check_stability(α::Vector{Float64}, β::Vector{Float64}; tolerance = 1.0e-10) -> Bool
+    check_stability(α::AbstractVector, β::AbstractVector; tolerance = 1.0e-10) -> Bool
 
-Whether ARMA coefficients give a model that is both stationary (autoregressive
-coefficients `α`, see [`is_stationary`](@ref)) and invertible (moving-average
-coefficients `β`, see [`is_invertible`](@ref)).
+Check whether ARMA coefficients are both stationary ([`is_stationary`](@ref)) and
+invertible ([`is_invertible`](@ref)).
 """
 function check_stability(
-        α::Vector{Float64}, β::Vector{Float64};
+        α::AbstractVector, β::AbstractVector;
         tolerance::Float64 = 1.0e-10
     )
+    return is_stationary(α; tolerance = tolerance) && is_invertible(β; tolerance = tolerance)
+end
 
-    stationary = is_stationary(α; tolerance = tolerance)
-    invertible = is_invertible(β; tolerance = tolerance)
-    return stationary && invertible
+# Two-stage ComposableRecurrences ARMA residual filter:
+# Stage 1 (AR FIR): u_t = y_t - ∑ α_i y_{t-i} via `Convolution([1; -α])`
+# Stage 2 (MA IIR): ϵ_t = u_t - ∑ β_j ϵ_{t-j} via `Recurrence(-β)` for t > M, with ϵ[1:M] = y[1:M].
+function _arma_residuals(
+        x::AbstractVector, model::ARMAModel,
+        α::AbstractVector, β::AbstractVector, μ_pars::AbstractVector
+    )
+    T = length(x)
+    p = model.p
+    q = model.q
+    M = max(p, q)
+
+    m = _arma_mean(model.μ, μ_pars, 1:T)
+    y = x .- m
+
+    u = if p > 0
+        ar_one = fill!(similar(α, 1), one(eltype(α)))
+        Convolution(vcat(ar_one, -α))(y)
+    else
+        y
+    end
+
+    if M == 0
+        return y, u
+    end
+    if M >= T
+        return y, y
+    end
+
+    u_tail = u[(M + 1):T]
+    ϵ_tail = if q > 0
+        Recurrence(-β)(; history = y[(M - q + 1):M], add = u_tail)
+    else
+        u_tail
+    end
+    return y, vcat(y[1:M], ϵ_tail)
+end
+
+function _arma_nll(
+        x::AbstractVector, model::ARMAModel,
+        α::AbstractVector, β::AbstractVector, μ_pars::AbstractVector, σ²::Real
+    )
+    _, ϵ = _arma_residuals(x, model, α, β, μ_pars)
+    T = length(x)
+    El = float(promote_type(eltype(ϵ), typeof(σ²)))
+    ss = sum(abs2.(ϵ))
+    return El(0.5) * T * log(El(2π) * σ²) + ss / (2 * σ²)
+end
+
+# Functional Durbin-Levinson map (Barndorff-Nielsen & Schou 1973 / Jones 1980)
+# from unconstrained u ∈ R^k to strictly stationary AR coefficients.
+function _pacf_to_ar(u::AbstractVector)
+    k = length(u)
+    El = float(eltype(u))
+    k == 0 && return El[]
+    margin = El(1.0) - El(1.0e-6)
+    r = margin .* tanh.(u)
+    a = El[r[1]]
+    for m in 2:k
+        rm = r[m]
+        a_next = Vector{El}(undef, m)
+        @inbounds for j in 1:(m - 1)
+            a_next[j] = a[j] - rm * a[m - j]
+        end
+        @inbounds a_next[m] = rm
+        a = a_next
+    end
+    return a
+end
+
+function _arma_unpack_stable(u::AbstractVector, model::ARMAModel)
+    p = model.p
+    q = model.q
+    μDim = model.μDim
+    El = float(eltype(u))
+    α = p > 0 ? _pacf_to_ar(u[1:p]) : El[]
+    # Invertibility of 1 + ∑ β_j z^j matches stationarity of 1 - ∑ (-β_j) z^j.
+    β = q > 0 ? -_pacf_to_ar(u[(p + 1):(p + q)]) : El[]
+    μ = μDim > 0 ? u[(p + q + 1):(p + q + μDim)] : El[]
+    σ² = exp(u[end]) + El(1.0e-12)
+    return α, β, μ, σ²
+end
+
+function _arma_unpack_free(u::AbstractVector, model::ARMAModel)
+    p = model.p
+    q = model.q
+    μDim = model.μDim
+    El = float(eltype(u))
+    α = p > 0 ? u[1:p] : El[]
+    β = q > 0 ? u[(p + 1):(p + q)] : El[]
+    μ = μDim > 0 ? u[(p + q + 1):(p + q + μDim)] : El[]
+    σ² = exp(u[end]) + El(1.0e-12)
+    return α, β, μ, σ²
+end
+
+# Initialise linear-in-parameters mean functions via least squares; fall back to
+# [mean(x), 0, ..., 0] if the mean function is nonlinear or rank-deficient.
+function _arma_init_mean(x::AbstractVector, model::ARMAModel)
+    μDim = model.μDim
+    μDim == 0 && return Float64[]
+    T = length(x)
+    xf = Float64.(x)
+    default_μ = [mean(xf); zeros(μDim - 1)]
+    default_sse = try
+        sum(abs2, xf .- _arma_mean(model.μ, default_μ, 1:T))
+    catch
+        Inf
+    end
+    try
+        z = zeros(μDim)
+        m0 = _arma_mean(model.μ, z, 1:T)
+        X = Matrix{Float64}(undef, T, μDim)
+        for k in 1:μDim
+            e = zeros(μDim)
+            e[k] = 1.0
+            X[:, k] = _arma_mean(model.μ, e, 1:T) .- m0
+        end
+        if all(isfinite, X)
+            μ_ols = X \ (xf .- m0)
+            if all(isfinite, μ_ols)
+                ols_sse = sum(abs2, xf .- _arma_mean(model.μ, μ_ols, 1:T))
+                if isfinite(ols_sse) && ols_sse < default_sse
+                    return μ_ols
+                end
+            end
+        end
+    catch
+    end
+    return default_μ
 end
 
 """
-    fit_baseline(x::Vector{T}, model::ARMAModel; 
-                setting::Union{ARMAEstimationSetting, Nothing} = ARMAEstimationSetting(),
-                temporal_info::TemporalInfo = TemporalInfo()) -> ARMAFitted
+    fit_baseline(x::AbstractVector{<:Real}, model::ARMAModel;
+                 setting::Union{ARMAEstimationSetting, Nothing} = ARMAEstimationSetting(),
+                 temporal_info::TemporalInfo = TemporalInfo()) -> ARMAFitted
 
-Fit ARMA model to time series data using maximum likelihood estimation.
-
-# Arguments
-- `x::Vector{T}`: Time series data where T <: Real
-- `model::ARMAModel`: ARMA model specification
-- `setting::ARMAEstimationSetting`: Estimation settings (optional)
-- `temporal_info::TemporalInfo`: Temporal metadata (optional)
-
-# Returns
-- `ARMAFitted`: Fitted model object containing estimated parameters and data
-
-# Estimation Method
-Uses conditional maximum likelihood estimation:
-1. Computes residuals ϵ_t = X_t - μ_t - ∑αᵢ(X_{t-i} - μ_{t-i}) - ∑βⱼϵ_{t-j}
-2. Maximises Gaussian likelihood L(θ) = ∏ᵢ φ(ϵᵢ; 0, σ²)
-3. Optimisation via Nelder-Mead in `Optim.jl`, starting from zero AR and MA
-   coefficients, the mean of the data for the first mean-function coefficient,
-   zero for the others and the sample variance for σ²
-
-# Parameter Constraints
-When `setting.ensure_stability = true`:
-- AR parameters constrained for stationarity
-- MA parameters constrained for invertibility
-- Innovation variance σ² > 0
-
-# Notes
-- Uses conditional likelihood (assumes initial values are known)
-- For short series, may be sensitive to starting values
+Fit an ARMA model by conditional maximum likelihood using smooth unconstrained
+parameterisation and L-BFGS with automatic differentiation, falling back to
+Nelder-Mead if L-BFGS does not converge.
 """
 function fit_baseline(
-        x::Vector{T1},
+        x::AbstractVector{T1},
         model::ARMAModel;
         setting::Union{ARMAEstimationSetting, Nothing} = ARMAEstimationSetting(),
         temporal_info::TemporalInfo = TemporalInfo()
     ) where {T1 <: Real}
-    #
     if isnothing(setting)
         setting = ARMAEstimationSetting()
     end
-    # (Negative) Log-likelihood function for optimisation
-    function tf(θ, x, model, ensure_stability)
-        # Only check for positive variance, other restrictions not imposed
-        if θ[end] < 0
-            return Inf
-        end
 
-        par = ARMAθ2par(θ, model)
-        if ensure_stability
-            if !check_stability(par.α, par.β)
-                return Inf
-            end
-        end
+    xf = eltype(x) <: AbstractFloat ? x : float.(x)
+    T = length(xf)
+    μ0 = _arma_init_mean(xf, model)
+    res0 = xf .- _arma_mean(model.μ, μ0, 1:T)
+    σ²0 = max(var(res0), 1.0e-6)
+    u0 = vcat(zeros(model.p + model.q), μ0, [log(σ²0)])
 
-        p = model.p
-        q = model.q
-        M = maximum([p, q])
-        T = length(x)
-
-        m = (t -> model.μ(par.μ, t)).(1:T)
-        y = x .- m
-
-        yHat = zeros(T)
-        yHat[1:M] = zeros(M)
-
-        @inbounds for t in (M + 1):T
-            # yHat[t] = sum(par.α .* y[t-1:-1:t-p]) .+ sum(par.β .* (y[t-1:-1:t-q] .- yHat[t-1:-1:t-q]))
-            ar_sum = 0.0
-            for i in 1:p
-                ar_sum += par.α[i] * y[t - i]
-            end
-
-            # Efficient MA component
-            ma_sum = 0.0
-            for j in 1:q
-                ma_sum += par.β[j] * (y[t - j] - yHat[t - j])
-            end
-
-            yHat[t] = ar_sum + ma_sum
-        end
-        d = Normal.(yHat, sqrt(par.σ²))
-        return -sum(logpdf.(d, y))
+    unpack = setting.ensure_stability ? _arma_unpack_stable : _arma_unpack_free
+    obj = function (u)
+        α, β, μ, σ² = unpack(u, model)
+        return _arma_nll(xf, model, α, β, μ, σ²)
     end
 
-    # Under every convenience constructor the first mean-function coordinate is
-    # the intercept. Nelder-Mead takes small steps from its starting point and
-    # does not reach an intercept far from zero, so the intercept starts at the
-    # mean of the data and the remaining coordinates at zero.
-    inits = [
-        zeros(model.p + model.q);
-        model.μDim > 0 ? [mean(x); zeros(model.μDim - 1)] : zeros(0);
-        var(x)
-    ]
-    result = optimize(vars -> tf(vars, x, model, setting.ensure_stability), inits)
-    estPar = ARMAθ2par(result.minimizer, model)
+    backend = AutoForwardDiff()
+    prep = DifferentiationInterface.prepare_gradient(obj, backend, u0)
+    g! = function (G, u)
+        DifferentiationInterface.gradient!(obj, G, prep, backend, u)
+        return G
+    end
 
-    return ARMAFitted(x, model, estPar, setting, temporal_info, optimisation_info(result, "ARMA"))
+    result = try
+        optimize(obj, g!, u0, LBFGS(), Optim.Options(iterations = 500, g_tol = 1.0e-6))
+    catch
+        nothing
+    end
+
+    if isnothing(result) || !Optim.converged(result) || !isfinite(Optim.minimum(result))
+        start_nm = (!isnothing(result) && isfinite(Optim.minimum(result))) ? result.minimizer : u0
+        nm_res = optimize(obj, start_nm, NelderMead(), Optim.Options(iterations = 2000))
+        if isnothing(result) || !isfinite(Optim.minimum(result)) || Optim.minimum(nm_res) < Optim.minimum(result)
+            result = nm_res
+        end
+    end
+
+    α, β, μ, σ² = unpack(result.minimizer, model)
+    estPar = ARMAParameter(α, β, μ, σ²)
+    return ARMAFitted(xf, model, estPar, setting, temporal_info, optimisation_info(result, "ARMA"))
 end
 
 has_converged(fitted::ARMAFitted) = isnothing(fitted.optimisation) ? nothing : fitted.optimisation.converged
 
 """
-    point_forecast(fitted::ARMAFitted, horizon::Union{Vector{Int}, Int, UnitRange{Int}}) -> Vector{Float64}
+    point_forecast(fitted::ARMAFitted, horizon::Union{Vector{Int}, Int, UnitRange{Int}}) -> AbstractVector
 
-Generate point forecasts from fitted ARMA model.
-
-# Arguments
-- `fitted::ARMAFitted`: Fitted ARMA model
-- `horizon::Union{Vector{Int}, Int, UnitRange{Int}}`: Forecast horizons
-
-# Returns
-- `Vector{Float64}`: Point forecasts for specified horizons
-
-# Forecasting Method
-Uses optimal linear predictor:
-X̂_{T+h|T} = μ_{T+h} + ∑_{i=1}^p α_i (X̂_{T+h-i|T} - μ_{T+h-i}) + ∑_{j=1}^q β_j ϵ̂_{T+h-j}
-
-where:
-- Past observations used for h ≤ i  
-- Past forecasts used for h > i
-- Forecast errors ϵ̂_t available for h ≤ j, zero for h > j
+Generate point forecasts from a fitted ARMA model by propagating the terminal
+filtered state forward with `Convolution` and `Recurrence`.
 """
 function point_forecast(
         fitted::ARMAFitted,
         horizon::Union{Vector{Int}, Int, UnitRange{Int}}
     )
-    #
     if horizon isa Int
         horizon = collect(1:horizon)
     end
@@ -435,76 +562,42 @@ function point_forecast(
     end
 
     all(horizon .> 0) || throw(ArgumentError("Horizons must be non-negative."))
-    length(horizon) .> 0 || throw(ArgumentError("Valid forecast horizons must be provided."))
+    length(horizon) > 0 || throw(ArgumentError("Valid forecast horizons must be provided."))
 
     α = fitted.par.α
     β = fitted.par.β
-
     p = length(α)
     q = length(β)
-    M = maximum([p, q])
-
-    μ = fitted.model.μ
-    σ² = fitted.par.σ²
-
     T = length(fitted.x)
-    h = maximum(horizon)
-    tSeq = 1:(T + h)
+    hMax = maximum(horizon)
 
-    m = (t -> μ(fitted.par.μ, t)).(tSeq)
-    y = [fitted.x .- m[1:T]; zeros(h)]
-    yHat = zeros(T + h)
+    y, ϵ = _arma_residuals(fitted.x, fitted.model, α, β, fitted.par.μ)
+    El = eltype(y)
 
-    for t in (M + 1):(T + h)
-        yHat[t] = sum(α .* y[(t - 1):-1:(t - p)]) .+ sum(β .* (y[(t - 1):-1:(t - q)] .- yHat[(t - 1):-1:(t - q)]))
-        if t > T
-            y[t] = yHat[t]
-        end
+    ma = if q > 0
+        z_h = fill!(similar(y, El, hMax), zero(El))
+        Convolution(β; lags = 1:q)(z_h; history = ϵ[(T - q + 1):T])
+    else
+        fill!(similar(y, El, hMax), zero(El))
     end
 
-    return yHat[T .+ horizon] .+ m[T .+ horizon]
+    y_fut = if p > 0
+        Recurrence(α)(; history = y[(T - p + 1):T], add = ma)
+    else
+        ma
+    end
+
+    m_fut = _arma_mean(fitted.model.μ, fitted.par.μ, (T + 1):(T + hMax))
+    return (y_fut .+ m_fut)[horizon]
 end
 
-# Parametric forecast intervals using analytical ARMA prediction variance
 """
-    interval_forecast(fitted::ARMAFitted, method::ParametricInterval, 
-                     horizon::Union{Vector{Int}, Int, UnitRange{Int}} = [1],
-                     levels::Vector{Float64} = [0.95];
-                     alpha_precision::Int = 10,
-                     include_median::Bool = true) -> (Vector{Float64}, Union{Vector{Float64}, Nothing}, Vector{ForecastInterval}, Nothing)
+    interval_forecast(fitted::ARMAFitted, method::ParametricInterval,
+                      horizon = [1], levels = [0.95];
+                      alpha_precision = 10, include_median = true)
 
-Generate parametric prediction intervals for ARMA model using analytical formulas.
-
-# Arguments
-- `fitted::ARMAFitted`: Fitted ARMA model
-- `method::ParametricInterval`: Parametric interval method specification
-- `horizon::Union{Vector{Int}, Int, UnitRange{Int}}`: Forecast horizons  
-- `levels::Vector{Float64}`: Confidence levels (e.g., [0.8, 0.95])
-- `alpha_precision::Int = 10`: Decimal precision for quantile probabilities
-- `include_median::Bool = true`: Whether to include median forecasts
-
-# Returns
-- `Tuple` containing:
-  - Point forecasts
-  - Median forecasts (if requested)
-  - Prediction intervals  
-  - Trajectories (always `nothing` for parametric method)
-
-# Mathematical Details
-Uses the analytical prediction variance formula for ARMA models:
-
-Var(X_{T+h} - X̂_{T+h|T}) = σ² × (1 + ψ₁² + ψ₂² + ... + ψ_{h-1}²)
-
-where ψⱼ are the MA(∞) representation coefficients obtained from `ARMAtoMA()`.
-
-The prediction intervals are:
-X̂_{T+h|T} ± z_{α/2} × √Var(X_{T+h} - X̂_{T+h|T})
-
-where z_{α/2} is the standard normal quantile.
-
-# Positivity Correction
-When `method.positivity_correction = :post_clip`:
-- Negative interval bounds are set to zero after computation
+Generate analytical Gaussian prediction intervals for an ARMA model from its
+MA(∞) weights via [`ARMAtoMA`](@ref).
 """
 function interval_forecast(
         fitted::ARMAFitted,
@@ -514,7 +607,6 @@ function interval_forecast(
         alpha_precision::Int = 10,
         include_median::Bool = true
     )
-
     if horizon isa Int
         horizon = collect(1:horizon)
     end
@@ -522,48 +614,39 @@ function interval_forecast(
         horizon = collect(horizon)
     end
 
-    # Validate input:
     all(0.0 .< levels .< 1.0) || throw(ArgumentError("Levels must be between 0 and 1"))
     all(horizon .> 0) || throw(ArgumentError("Horizons must be positive"))
 
-    # Create point forecasts
     fc_point = point_forecast(fitted, horizon)
 
-    # Structure level and probabilities
     if include_median
         levels = [levels; 0.0]
     end
     levels = sort(levels)
     alpha = sort(unique(round.(vcat((l -> 0.5 .+ [-1, 1] .* l * 0.5).(levels)...), digits = alpha_precision)))
 
-    # Convert ARMA to MA(∞) representation for prediction variance
     ψ = ARMAtoMA(fitted.par.α, fitted.par.β, maximum(horizon) + 10)
-
-    # Compute prediction variance for each horizon
     σ² = fitted.par.σ²
     pred_vars = zeros(length(horizon))
 
     for (i, h) in enumerate(horizon)
-        # Prediction variance: σ² * (1 + ψ₁² + ψ₂² + ... + ψ_{h-1}²)
         if h == 1
             pred_vars[i] = σ²
         else
-            pred_vars[i] = σ² * (1 + sum(ψ[1:(h - 1)] .^ 2))
+            pred_vars[i] = σ² * (1 + sum(abs2, @view ψ[1:(h - 1)]))
         end
     end
 
-    # Create intervals for each horizon
     fc_intervals = Vector{ForecastInterval}(undef, length(horizon))
     fc_median = include_median ? zeros(length(horizon)) : nothing
-
     if include_median
         i_median = findfirst(alpha .== 0.5)
     end
 
-    for (i, h) in enumerate(horizon)
-        # Normal quantiles scaled by prediction standard deviation
+    z_quantiles = quantile.(Normal(0, 1), alpha)
+    for i in eachindex(horizon)
         pred_sd = sqrt(pred_vars[i])
-        all_quantiles = fc_point[i] .+ quantile.(Normal(0, 1), alpha) .* pred_sd
+        all_quantiles = fc_point[i] .+ z_quantiles .* pred_sd
 
         if method.positivity_correction == :post_clip
             all_quantiles[all_quantiles .< 0] .= 0.0
@@ -581,43 +664,13 @@ function interval_forecast(
     return fc_point, fc_median, fc_intervals, nothing
 end
 
-# Model trajectory intervals by sampling from ARMA process
 """
     interval_forecast(fitted::ARMAFitted, method::ModelTrajectoryInterval,
-                     horizon::Union{Vector{Int}, Int, UnitRange{Int}} = [1], 
-                     levels::Vector{Float64} = [0.95];
-                     alpha_precision::Int = 10,
-                     include_median::Bool = true) -> (Vector{Float64}, Union{Vector{Float64}, Nothing}, Vector{ForecastInterval}, Union{Matrix{Float64}, Nothing})
+                      horizon = [1], levels = [0.95];
+                      alpha_precision = 10, include_median = true)
 
-Generate prediction intervals by simulating ARMA model trajectories.
-
-# Arguments
-- `fitted::ARMAFitted`: Fitted ARMA model
-- `method::ModelTrajectoryInterval`: Trajectory simulation method
-- `horizon::Union{Vector{Int}, Int, UnitRange{Int}}`: Forecast horizons
-- `levels::Vector{Float64}`: Confidence levels  
-- `alpha_precision::Int = 10`: Decimal precision for quantile probabilities
-- `include_median::Bool = true`: Whether to include median forecasts
-
-# Returns
-- `Tuple` containing:
-  - Point forecasts (conditional expectations)
-  - Median forecasts (from trajectory quantiles)
-  - Prediction intervals (from trajectory quantiles)
-  - Sample trajectories (if `method.return_trajectories = true`)
-
-# Simulation Method
-1. **Initialise**: Start from final model state with historical data
-2. **Generate innovations**: Sample ϵ_t ~ N(0, σ²) for each future period  
-3. **Propagate dynamics**: Apply ARMA recursion with random innovations
-4. **Repeat**: Generate `method.n_trajectories` independent sample paths
-5. **Quantiles**: Compute empirical quantiles across trajectories
-
-# Positivity Correction Options
-- `:none`: No correction applied
-- `:truncate`: Truncate innovation distribution at boundary  
-- `:zero_floor`: Set negative values to zero during simulation
-- `:post_clip`: Clip final trajectory values to non-negative
+Generate prediction intervals by simulating batched ARMA trajectories from the
+terminal filtered state using `Convolution` and `Recurrence`.
 """
 function interval_forecast(
         fitted::ARMAFitted,
@@ -627,7 +680,6 @@ function interval_forecast(
         alpha_precision::Int = 10,
         include_median::Bool = true
     )
-
     if horizon isa Int
         horizon = collect(1:horizon)
     end
@@ -635,79 +687,111 @@ function interval_forecast(
         horizon = collect(horizon)
     end
 
-    # Validate input:
     all(0 .< levels .< 1.0) || throw(ArgumentError("Levels must be between 0 and 1"))
     all(horizon .> 0) || throw(ArgumentError("Horizons must be positive"))
 
-    # Setting seed if specified
-    Random.seed!(method.seed)
-
-    # Create point forecasts
+    rng = _make_rng(method.seed)
     fc_point = point_forecast(fitted, horizon)
 
-    # Structure level and probabilities
     if include_median
         levels = [levels; 0.0]
     end
     levels = sort(levels)
     alpha = sort(unique(round.(vcat((l -> 0.5 .+ [-1, 1] .* l * 0.5).(levels)...), digits = alpha_precision)))
 
-    # Extract model parameters
     α = fitted.par.α
     β = fitted.par.β
-    σ² = fitted.par.σ²
-    μ_func = fitted.model.μ
-    μ_pars = fitted.par.μ
-
+    σ = sqrt(fitted.par.σ²)
     p = length(α)
     q = length(β)
-    M = maximum([p, q])
     T = length(fitted.x)
     hMax = maximum(horizon)
+    N = method.n_trajectories
 
-    m_full = (t -> μ_func(μ_pars, t)).(1:(T + hMax))
-    y_full = [fitted.x .- m_full[1:T]; zeros(hMax)]
-    yHat_full = zeros(T + hMax)
-    d_error = Normal(0, sqrt(σ²))
+    y, ϵ = _arma_residuals(fitted.x, fitted.model, α, β, fitted.par.μ)
+    El = eltype(y)
+    m_all = _arma_mean(fitted.model.μ, fitted.par.μ, (T + 1 - p):(T + hMax))
+    m_fut = m_all[(p + 1):end]
+    corr = method.positivity_correction
 
-    # Generate trajectories
-    trajectories = zeros(method.n_trajectories, hMax)
-
-    for i in 1:method.n_trajectories
-        for t in (M + 1):(T + hMax)
-            # Compute conditional expectation
-            yHat_full[t] = sum(α .* y_full[(t - 1):-1:(t - p)]) .+ sum(β .* (y_full[(t - 1):-1:(t - q)] .- yHat_full[(t - 1):-1:(t - q)]))
-            if t > T
-                # Add innovation for future periods
-                y_full[t] = makeStep(yHat_full[t] + m_full[t], d_error, method.positivity_correction == :truncate) - m_full[t]
-                if method.positivity_correction == :zero_floor
-                    if y_full[t] + m_full[t] < 0
-                        y_full[t] = -m_full[t]
-                    end
+    if corr in (:none, :post_clip)
+        E = σ > 0 ? randn(rng, El, N, hMax) .* σ : zeros(El, N, hMax)
+        ma = if q > 0
+            ma_one = fill!(similar(β, 1), one(eltype(β)))
+            h_e = repeat(reshape(ϵ[(T - q + 1):T], 1, q), N, 1)
+            Convolution(vcat(ma_one, β))(E; history = h_e)
+        else
+            E
+        end
+        y_fut = if p > 0
+            h_y = repeat(reshape(y[(T - p + 1):T], 1, p), N, 1)
+            Recurrence(α)(; history = h_y, add = ma)
+        else
+            ma
+        end
+        trajectories = y_fut .+ m_fut'
+        if corr == :post_clip
+            trajectories .= max.(trajectories, zero(El))
+        end
+    elseif corr == :zero_floor && q == 0
+        # For AR(p), x_t = max(∑ α_i x_{t-i} + (m_t - ∑ α_i m_{t-i} + e_t), 0).
+        E = σ > 0 ? randn(rng, El, N, hMax) .* σ : zeros(El, N, hMax)
+        if p > 0
+            ar_one = fill!(similar(α, 1), one(eltype(α)))
+            m_drift = Convolution(vcat(ar_one, -α))(m_all)[(p + 1):end]
+            h_x = repeat(reshape(fitted.x[(T - p + 1):T], 1, p), N, 1)
+            trajectories = Recurrence(α; modifiers = (Transform(_relu),))(;
+                history = h_x, add = E .+ m_drift'
+            )
+        else
+            trajectories = max.(E .+ m_fut', zero(El))
+        end
+    else
+        # State-dependent :truncate or coupled MA(q>0) :zero_floor starts from
+        # terminal filtered state (y, ϵ) without refiltering 1:T.
+        d_error = Normal(0.0, max(Float64(σ), 1.0e-12))
+        y_mat = Matrix{Float64}(undef, N, hMax)
+        e_mat = Matrix{Float64}(undef, N, hMax)
+        trajectories = Matrix{Float64}(undef, N, hMax)
+        trunc_flag = corr == :truncate
+        zf_flag = corr == :zero_floor
+        @inbounds for h in 1:hMax
+            mh = Float64(m_fut[h])
+            for i in 1:N
+                yhat = 0.0
+                for lag in 1:p
+                    y_lag = h > lag ? y_mat[i, h - lag] : Float64(y[T + h - lag])
+                    yhat += Float64(α[lag]) * y_lag
                 end
-                trajectories[i, t - T] = y_full[t] + m_full[t]
+                for lag in 1:q
+                    e_lag = h > lag ? e_mat[i, h - lag] : Float64(ϵ[T + h - lag])
+                    yhat += Float64(β[lag]) * e_lag
+                end
+                x_next = if σ > 0
+                    makeStep(rng, yhat + mh, d_error, trunc_flag)
+                else
+                    yhat + mh
+                end
+                if zf_flag && x_next < 0.0
+                    x_next = 0.0
+                end
+                yt = x_next - mh
+                y_mat[i, h] = yt
+                e_mat[i, h] = yt - yhat
+                trajectories[i, h] = x_next
             end
         end
     end
 
-    if method.positivity_correction == :post_clip
-        trajectories[trajectories .< 0] .= 0.0
-    end
-
     trajectories = trajectories[:, horizon]
 
-    # Removing the seed
-    Random.seed!(nothing)
-
-    # Compute intervals from trajectories
     fc_intervals = Vector{ForecastInterval}(undef, length(horizon))
     fc_median = include_median ? zeros(length(horizon)) : nothing
-
     if include_median
         i_median = findfirst(alpha .== 0.5)
     end
 
-    for i in 1:length(horizon)
+    for i in eachindex(horizon)
         all_quantiles = [quantile(trajectories[:, i], q) for q in alpha]
         ls = reverse(all_quantiles[alpha .< 0.5])
         us = all_quantiles[alpha .> 0.5]
