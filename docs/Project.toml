@@ -6,6 +6,7 @@ ScoringRules = "1fcf7366-10ae-49d1-a4dc-286b3bf402d3"
 
 [sources]
 ForecastBaselines = {path = ".."}
+ScoringRules = {url = "https://github.com/EpiAware/ScoringRules.jl", rev = "26c469f"}
 
 [compat]
 Documenter = "1"

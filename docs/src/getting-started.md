@@ -91,24 +91,18 @@ forecasts = Dict(
 nothing # hide
 ```
 
-Each forecast holds a median and one [`ForecastInterval`](@ref) per horizon, with the bounds for every level, so each horizon is a quantile forecast. Twice the mean of ScoringRules' `quantile_score` over these quantiles is the weighted interval score, which scores the median and the intervals together.
+Each forecast holds a median and one [`ForecastInterval`](@ref) per horizon, with the bounds for every level. ScoringRules' `wis` scores the median and the intervals together as the weighted interval score.
 
 ```@example guide
-using ScoringRules: quantile_score
+using ScoringRules: wis
 
-function wis(fc, h)
-    interval = fc.intervals[h]
-    tail = (1 .- interval.levels) ./ 2
-    levels = [tail; 0.5; 1 .- tail]
-    quantiles = [interval.lower; fc.median[h]; interval.upper]
-    return 2 * quantile_score(levels, quantiles, fc.truth[h])
+function mean_wis(forecasts)
+    scores = [
+        wis(fc.intervals[h].lower, fc.intervals[h].upper, fc.median[h], fc.truth[h], fc.intervals[h].levels)
+            for fc in forecasts for h in eachindex(fc.horizon)
+    ]
+    return round(sum(scores) / length(scores); digits = 2)
 end
-
-mean_wis(forecasts) = round(
-    sum(wis(fc, h) for fc in forecasts for h in eachindex(fc.horizon)) /
-        sum(length(fc.horizon) for fc in forecasts);
-    digits = 2
-)
 
 [name => mean_wis(forecasts[name]) for (name, _) in models]
 ```
