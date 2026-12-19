@@ -263,7 +263,7 @@ function quantile_from_kde(par::KDEParameter, q::Union{Float64, Vector{Float64}}
     iq = 1
     while true
         if q[iq] <= yy[ix + 1]
-            out[iq] = xx[ix] + (yy[ix + 1] - q[iq]) / (yy[ix + 1] - yy[ix]) * (xx[ix + 1] - xx[ix])
+            out[iq] = xx[ix] + (q[iq] - yy[ix]) / (yy[ix + 1] - yy[ix]) * (xx[ix + 1] - xx[ix])
             iq += 1
             if iq > nq
                 return out

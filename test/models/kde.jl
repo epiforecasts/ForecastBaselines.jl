@@ -23,3 +23,11 @@
     )
     @test size(fc_traj) == (50, 2)
 end
+
+@testitem "KDE quantiles interpolate towards the higher grid point" tags = [:models, :kde] begin
+    # A flat density on 0, ..., 9 puts the cumulative probability 0.1 at 0,
+    # 0.2 at 1 and so on, so a level a fifth of the way from 0.1 to 0.2 lies a
+    # fifth of the way from 0 to 1.
+    par = ForecastBaselines.KDEParameter(0.0:1.0:9.0, ones(10))
+    @test ForecastBaselines.quantile_from_kde(par, [0.12, 0.53, 0.98]) ≈ [0.2, 4.3, 8.8]
+end
