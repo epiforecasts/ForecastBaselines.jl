@@ -41,3 +41,10 @@ end
     @test ForecastBaselines.quantile_from_kde(trimmed, q) ≈ [2.7, 5.5, 8.3]
     @test ForecastBaselines.quantile_from_kde(padded, q) ≈ ForecastBaselines.quantile_from_kde(trimmed, q)
 end
+
+@testitem "KDE quantiles skip a zero-density gap between modes" tags = [:models, :kde] begin
+    # Two modes with no mass at 2, 3 and 4: the cumulative probability stays
+    # at 0.5 across the gap, so levels just above it lie between 4 and 5.
+    par = ForecastBaselines.KDEParameter(0.0:1.0:6.0, [1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0])
+    @test ForecastBaselines.quantile_from_kde(par, [0.55, 0.6]) ≈ [4.2, 4.4]
+end

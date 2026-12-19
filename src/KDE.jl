@@ -242,10 +242,10 @@ Extract quantiles from fitted KDE.
 Used internally for parametric interval construction.
 """
 function quantile_from_kde(par::KDEParameter, q::Union{Float64, Vector{Float64}})
-    # Remove zero density
-    keep = par.density .> 0
-    xx = par.x_seq[keep]
-    yy = par.density[keep]
+    # Points with zero density add nothing to the cumulative sum, so they stay
+    # in: dropping them would join the grid steps on either side of a gap.
+    xx = par.x_seq
+    yy = par.density
     # Remove small differences in x
     keep = [1; findall(diff(xx) .> 1.0e-10) .+ 1]
     xx = xx[keep]
