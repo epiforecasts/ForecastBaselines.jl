@@ -242,16 +242,16 @@ Extract quantiles from fitted KDE.
 Used internally for parametric interval construction.
 """
 function quantile_from_kde(par::KDEParameter, q::Union{Float64, Vector{Float64}})
-    # Remove zero density
-    keep = par.density .> 0
-    xx = par.x_seq[keep]
-    yy = par.density[keep]
+    # Points with zero density add nothing to the cumulative sum, so they stay
+    # in: dropping them would join the grid steps on either side of a gap.
+    xx = par.x_seq
+    yy = par.density
     # Remove small differences in x
     keep = [1; findall(diff(xx) .> 1.0e-10) .+ 1]
     xx = xx[keep]
     yy = yy[keep]
     # Add padding at lower end and scale density
-    xx = [par.x_seq[1] - (par.x_seq[2] - par.x_seq[1]); par.x_seq]
+    xx = [xx[1] - (par.x_seq[2] - par.x_seq[1]); xx]
     yy = cumsum([0.0; yy]) ./ sum(yy)
     # Linear interpolation
     if q isa Float64
@@ -263,7 +263,7 @@ function quantile_from_kde(par::KDEParameter, q::Union{Float64, Vector{Float64}}
     iq = 1
     while true
         if q[iq] <= yy[ix + 1]
-            out[iq] = xx[ix] + (yy[ix + 1] - q[iq]) / (yy[ix + 1] - yy[ix]) * (xx[ix + 1] - xx[ix])
+            out[iq] = xx[ix] + (q[iq] - yy[ix]) / (yy[ix + 1] - yy[ix]) * (xx[ix + 1] - xx[ix])
             iq += 1
             if iq > nq
                 return out
