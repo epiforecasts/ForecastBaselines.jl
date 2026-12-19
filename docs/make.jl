@@ -23,7 +23,6 @@ makedocs(;
             "Model specifications" => "api/models.md",
             "Prediction intervals" => "api/intervals.md",
             "Transformations" => "api/transformations.md",
-            "Evaluation" => "api/evaluation.md",
         ],
     ],
     checkdocs = :exports,

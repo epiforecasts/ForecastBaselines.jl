@@ -16,7 +16,6 @@ ForecastBaselines.jl provides a framework for time series forecasting. The packa
 - **Unified Interface**: Consistent API across all forecasting methods, from simple baselines to sophisticated time series models
 - **Uncertainty Quantification**: Multiple approaches for generating prediction intervals, including empirical, parametric, and simulation-based methods
 - **Data Preprocessing**: Built-in support for transformations and seasonal-trend decomposition
-- **Model Evaluation**: Scoring rules and calibration assessment tools
 
 ## Installation
 
@@ -40,9 +39,6 @@ forecast_result = forecast(fitted,
     horizon = 1:12,
     levels = [0.8, 0.95]
 )
-
-# Evaluate forecast accuracy
-mae_score = score(forecast_result, MAE())
 ```
 
 ## Implemented Methods
@@ -491,31 +487,21 @@ Available transformations include logarithmic, power/Box-Cox, and square root tr
 
 ## Model Evaluation
 
-ForecastBaselines.jl implements scoring rules for forecast evaluation and tools to assess calibration:
-
-### Point Forecast Accuracy
-- Mean Absolute Error (MAE), Root Mean Square Error (RMSE)
-- Mean Absolute Percentage Error (MAPE), bias measures
-
-### Probabilistic Forecast Quality
-- Weighted Interval Score (WIS)
-- Continuous Ranked Probability Score (CRPS)
-- PIT function
-- Cramér-von-Mises divergence of PIT function
-
-(To be extended)
+ForecastBaselines.jl produces forecasts but does not score them. Point forecasts, interval bounds and trajectories are plain vectors and matrices in the `Forecast` object, so they can be passed to a dedicated scoring package such as [ScoringRules.jl](https://github.com/EpiAware/ScoringRules.jl):
 
 ```julia
-# Evaluate point forecasts
-mae = score(forecasts, MAE())
-rmse = score(forecasts, RMSE())
+using ScoringRules: crps, interval_score
 
-# Evaluate probabilistic forecasts
-wis = score(forecasts, WIS())
-crps = score(forecasts, CRPS())
+fc = forecast(fitted,
+    interval_method = ModelTrajectoryInterval(n_trajectories = 1000, return_trajectories = true),
+    horizon = 1:4, levels = [0.8], truth = observed)
 
-# Assess calibration
-calibration = CvM_divergence(forecasts)
+# CRPS of the trajectories at each horizon
+[crps(fc.trajectories[:, h], fc.truth[h]) for h in eachindex(fc.horizon)]
+
+# Interval score of the 80% interval at each horizon
+[interval_score(fc.intervals[h].lower[1], fc.intervals[h].upper[1], fc.truth[h], 0.8)
+    for h in eachindex(fc.horizon)]
 ```
 
 ## Examples
@@ -534,8 +520,8 @@ fc = forecast(fitted,
 ### Model Comparison
 ```julia
 models = [ARMAModel(p=2, q=1), ETSModel(error="A", trend="A", season="N")]
-forecasts = [forecast(fit_baseline(data, m), horizon=1:12) for m in models]
-accuracies = [score(fc, MAE()) for fc in forecasts]
+forecasts = [forecast(fit_baseline(data, m), horizon=1:12, truth=observed) for m in models]
+mae = [sum(abs.(fc.mean .- fc.truth)) / length(fc.truth) for fc in forecasts]
 ```
 
 ### Count Data Modelling
