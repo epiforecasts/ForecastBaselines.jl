@@ -31,3 +31,13 @@ end
     par = ForecastBaselines.KDEParameter(0.0:1.0:9.0, ones(10))
     @test ForecastBaselines.quantile_from_kde(par, [0.12, 0.53, 0.98]) ≈ [0.2, 4.3, 8.8]
 end
+
+@testitem "KDE quantiles ignore grid points with zero density" tags = [:models, :kde] begin
+    # The density is zero below 3 and above 9, so padding the grid with those
+    # points must not move any quantile.
+    trimmed = ForecastBaselines.KDEParameter(3.0:1.0:9.0, ones(7))
+    padded = ForecastBaselines.KDEParameter(0.0:1.0:12.0, [zeros(3); ones(7); zeros(3)])
+    q = [0.1, 0.5, 0.9]
+    @test ForecastBaselines.quantile_from_kde(trimmed, q) ≈ [2.7, 5.5, 8.3]
+    @test ForecastBaselines.quantile_from_kde(padded, q) ≈ ForecastBaselines.quantile_from_kde(trimmed, q)
+end

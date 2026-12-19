@@ -251,7 +251,7 @@ function quantile_from_kde(par::KDEParameter, q::Union{Float64, Vector{Float64}}
     xx = xx[keep]
     yy = yy[keep]
     # Add padding at lower end and scale density
-    xx = [par.x_seq[1] - (par.x_seq[2] - par.x_seq[1]); par.x_seq]
+    xx = [xx[1] - (par.x_seq[2] - par.x_seq[1]); xx]
     yy = cumsum([0.0; yy]) ./ sum(yy)
     # Linear interpolation
     if q isa Float64
