@@ -148,7 +148,6 @@ function interval_forecast(
     # Setting seed if specified
     Random.seed!(method.seed)
 
-    # Paths are built step by step from horizon 1, so all horizons up to the maximum are needed
     all_horizons = collect(1:maximum(horizon))
     fc_point_all = point_forecast(fitted, all_horizons)
 
