@@ -1040,8 +1040,8 @@ function fit_baseline(
         setting = ETSEstimationSetting()
     end
     init = isnothing(start) ? getInitial(x, model) : start
-    # A multiplicative-error level is searched on the log scale while it is positive;
-    # a series of negative values keeps its level on the raw scale.
+    # The level of a multiplicative-error model is fitted on the log scale when it
+    # starts positive. For a negative series it stays on the raw scale.
     log_level = model.error isa MError && init.z0.L > 0
     objective = u -> L_fun(x, model, ETSfree2θ(u, model; log_level))
     starts = [init]
