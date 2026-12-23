@@ -109,3 +109,14 @@ end
         end
     end
 end
+
+@testitem "EmpiricalInterval with horizons other than 1:n" tags = [:intervals] begin
+    fitted = fit_baseline(collect(1.0:30.0), OLSModel())
+    for stepwise in (false, true), horizon in ([2, 3], [1, 3], [3])
+        method = EmpiricalInterval(min_observation = 12, seed = 1, stepwise = stepwise)
+        full = interval_forecast(fitted, method, collect(1:maximum(horizon)))
+        part = interval_forecast(fitted, method, horizon)
+        @test part[1] == full[1][horizon]
+        @test part[2] == full[2][horizon]
+    end
+end
