@@ -109,3 +109,20 @@ end
         end
     end
 end
+
+@testitem "EmpiricalInterval widens with the horizon when stepwise = false" tags = [:intervals] begin
+    using Random, Statistics
+    x = 100 .+ cumsum(randn(Xoshiro(1), 200))
+    res = fit_baseline(x, ConstantModel())
+    horizon = 1:4
+    method = EmpiricalInterval(n_trajectories = 10_000, min_observation = 5, seed = 1)
+    fc = forecast(res, horizon = horizon, levels = [0.9], interval_method = method)
+    widths = [i.upper[1] - i.lower[1] for i in fc.intervals]
+
+    errors = ForecastBaselines.historical_forecast_errors(res, collect(horizon), 5)
+    spreads = [quantile(e, 0.95) - quantile(e, 0.05) for e in errors]
+
+    @test issorted(widths)
+    @test widths[end] > 1.5 * widths[1]
+    @test widths ≈ spreads rtol = 0.15
+end
