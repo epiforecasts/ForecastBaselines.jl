@@ -267,7 +267,7 @@ function ETSpar2θ(par::ETSParameter, model::ETSModel{<:ErrorType, <:Union{AdTre
     return [par.θ.α; par.θ.β; par.θ.γ; par.θ.ϕ; par.z0.L; par.z0.B; par.z0.S]
 end
 
-function ETSfree2θ(u::Vector{Float64}, model::ETSModel)
+function ETSfree2θ(u::Vector{Float64}, model::ETSModel; log_level::Bool = model.error isa MError)
     θ = copy(u)
     α = inv(1 + exp(-u[1]))
     θ[1] = α
@@ -284,13 +284,13 @@ function ETSfree2θ(u::Vector{Float64}, model::ETSModel)
         θ[k] = inv(1 + exp(-u[k]))
         k += 1
     end
-    if model.error isa MError
+    if log_level
         θ[k] = exp(u[k])
     end
     return θ
 end
 
-function ETSθ2free(θ::Vector{Float64}, model::ETSModel)
+function ETSθ2free(θ::Vector{Float64}, model::ETSModel; log_level::Bool = model.error isa MError)
     u = copy(θ)
     α = clamp(θ[1], 1.0e-6, 1 - 1.0e-6)
     u[1] = log(α / (1 - α))
@@ -310,7 +310,7 @@ function ETSθ2free(θ::Vector{Float64}, model::ETSModel)
         u[k] = log(p / (1 - p))
         k += 1
     end
-    if model.error isa MError
+    if log_level
         u[k] = log(max(θ[k], 1.0e-6))
     end
     return u
@@ -877,8 +877,8 @@ function getInitial(x::Vector{T1}, model::ETSModel) where {T1 <: Real}
     X = [ones(nxx) collect(1:nxx)]
     beta = inv(X'X) * X'yy
     l = beta[1]
-    if model.error isa MError && !(l > 0)
-        l = max(mean(yy), 1.0e-6)
+    if model.error isa MError && !(l > 0) && mean(yy) > 0
+        l = mean(yy)
     end
     if model.trend isa ATrend || model.trend isa AdTrend
         b = beta[2]
@@ -1040,14 +1040,17 @@ function fit_baseline(
         setting = ETSEstimationSetting()
     end
     init = isnothing(start) ? getInitial(x, model) : start
-    objective = u -> L_fun(x, model, ETSfree2θ(u, model))
+    # A multiplicative-error level is searched on the log scale while it is positive;
+    # a series of negative values keeps its level on the raw scale.
+    log_level = model.error isa MError && init.z0.L > 0
+    objective = u -> L_fun(x, model, ETSfree2θ(u, model; log_level))
     starts = [init]
     if isnothing(start)
         push!(starts, ETSParameter(ETSTuning(0.8, 0.4, 0.1, 0.9), init.z0))
     end
     coarse = argmin(
         Optim.minimum, [
-            optimize(objective, ETSθ2free(ETSpar2θ(par, model), model), NelderMead(), Optim.Options(iterations = 2000))
+            optimize(objective, ETSθ2free(ETSpar2θ(par, model), model; log_level), NelderMead(), Optim.Options(iterations = 2000))
                 for par in starts
         ]
     )
@@ -1059,7 +1062,7 @@ function fit_baseline(
     end
     use_polished = !isnothing(polished) && Optim.minimum(polished) <= Optim.minimum(coarse)
     result = use_polished ? polished : coarse
-    estVec = ETSfree2θ(result.minimizer, model)
+    estVec = ETSfree2θ(result.minimizer, model; log_level)
     original = optimize(vars -> L_fun(x, model, vars), ETSpar2θ(init, model))
     if Optim.minimum(original) < Optim.minimum(result)
         result = original
