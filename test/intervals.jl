@@ -111,7 +111,7 @@ end
 end
 
 @testitem "EmpiricalInterval widens with the horizon when stepwise = false" tags = [:intervals] begin
-    using Random, Statistics
+    using Random, StatsBase
     x = 100 .+ cumsum(randn(Xoshiro(1), 200))
     res = fit_baseline(x, ConstantModel())
     horizon = 1:4
