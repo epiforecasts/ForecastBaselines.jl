@@ -284,7 +284,6 @@ function ETSfree2θ(u::Vector{Float64}, model::ETSModel)
         θ[k] = inv(1 + exp(-u[k]))
         k += 1
     end
-    # With multiplicative errors the level is searched on the log scale, which keeps it positive.
     if model.error isa MError
         θ[k] = exp(u[k])
     end
@@ -879,8 +878,6 @@ function getInitial(x::Vector{T1}, model::ETSModel) where {T1 <: Real}
     beta = inv(X'X) * X'yy
     l = beta[1]
     if model.error isa MError && !(l > 0)
-        # A multiplicative-error level must be positive, and the intercept of a
-        # line through a rising series need not be.
         l = max(mean(yy), 1.0e-6)
     end
     if model.trend isa ATrend || model.trend isa AdTrend
