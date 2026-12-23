@@ -207,3 +207,13 @@ end
     @test all(isfinite, trajectories)
     @test length(intervals) == 6
 end
+
+@testitem "Multiplicative-error ETS without a trend keeps a positive level on a rising series" setup = [TestData] tags = [:models, :ets] begin
+    x = [76, 537, 11114, 40683, 61423, 67193]
+    model = ETSModel(error = "M", trend = "N", season = "N")
+    @test getInitial(Float64.(x), model).z0.L > 0
+    fitted = fit_baseline(x, model)
+    @test fitted.par.z0.L > 1
+    @test fitted.par.θ.α > 0.5
+    @test all(point_forecast(fitted, 1:4) .> 10_000)
+end
