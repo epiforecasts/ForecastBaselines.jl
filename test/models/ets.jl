@@ -207,3 +207,40 @@ end
     @test all(isfinite, trajectories)
     @test length(intervals) == 6
 end
+
+@testitem "Multiplicative-error ETS without a trend keeps a positive level on a rising series" setup = [TestData] tags = [:models, :ets] begin
+    x = [76, 537, 11114, 40683, 61423, 67193]
+    model = ETSModel(error = "M", trend = "N", season = "N")
+    @test getInitial(Float64.(x), model).z0.L > 0
+    fitted = fit_baseline(x, model)
+    @test fitted.par.z0.L > 1
+    @test fitted.par.θ.α > 0.5
+    @test all(point_forecast(fitted, 1:4) .> 10_000)
+end
+
+@testitem "Multiplicative-error ETS loss is no higher than the raw-scale fit" setup = [TestData] tags = [:models, :ets] begin
+    using Optim
+    series = [
+        [76, 537, 11114, 40683, 61423, 67193],
+        fill(10, 12),
+        [0, 0, 1, 3, 0, 5, 9, 14, 0, 22, 31, 40, 55, 61],
+    ]
+    for x in series, trend in ["N", "A", "Ad", "M", "Md"]
+        xf = Float64.(x)
+        model = ETSModel(error = "M", trend = trend, season = "N")
+        fitted = fit_baseline(xf, model)
+        loss = ForecastBaselines.L_fun(xf, model, ForecastBaselines.ETSpar2θ(fitted.par, model))
+        init = ForecastBaselines.getInitial(xf, model)
+        starts = [init, ForecastBaselines.ETSParameter(ForecastBaselines.ETSTuning(0.8, 0.4, 0.1, 0.9), init.z0)]
+        raw = minimum(
+            Optim.minimum(
+                optimize(
+                    u -> ForecastBaselines.L_fun(xf, model, ForecastBaselines.ETSfree2θ(u, model; log_level = false)),
+                    ForecastBaselines.ETSθ2free(ForecastBaselines.ETSpar2θ(s, model), model; log_level = false),
+                    NelderMead(), Optim.Options(iterations = 2000)
+                )
+            ) for s in starts
+        )
+        @test loss <= raw + 1.0e-6
+    end
+end

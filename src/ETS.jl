@@ -267,7 +267,7 @@ function ETSpar2θ(par::ETSParameter, model::ETSModel{<:ErrorType, <:Union{AdTre
     return [par.θ.α; par.θ.β; par.θ.γ; par.θ.ϕ; par.z0.L; par.z0.B; par.z0.S]
 end
 
-function ETSfree2θ(u::Vector{Float64}, model::ETSModel)
+function ETSfree2θ(u::Vector{Float64}, model::ETSModel; log_level::Bool = model.error isa MError)
     θ = copy(u)
     α = inv(1 + exp(-u[1]))
     θ[1] = α
@@ -282,11 +282,15 @@ function ETSfree2θ(u::Vector{Float64}, model::ETSModel)
     end
     if model.trend isa Union{AdTrend, MdTrend}
         θ[k] = inv(1 + exp(-u[k]))
+        k += 1
+    end
+    if log_level
+        θ[k] = exp(u[k])
     end
     return θ
 end
 
-function ETSθ2free(θ::Vector{Float64}, model::ETSModel)
+function ETSθ2free(θ::Vector{Float64}, model::ETSModel; log_level::Bool = model.error isa MError)
     u = copy(θ)
     α = clamp(θ[1], 1.0e-6, 1 - 1.0e-6)
     u[1] = log(α / (1 - α))
@@ -304,6 +308,10 @@ function ETSθ2free(θ::Vector{Float64}, model::ETSModel)
     if model.trend isa Union{AdTrend, MdTrend}
         p = clamp(θ[k], 1.0e-6, 1 - 1.0e-6)
         u[k] = log(p / (1 - p))
+        k += 1
+    end
+    if log_level
+        u[k] = log(max(θ[k], 1.0e-6))
     end
     return u
 end
@@ -869,6 +877,9 @@ function getInitial(x::Vector{T1}, model::ETSModel) where {T1 <: Real}
     X = [ones(nxx) collect(1:nxx)]
     beta = inv(X'X) * X'yy
     l = beta[1]
+    if model.error isa MError && !(l > 0) && mean(yy) > 0
+        l = mean(yy)
+    end
     if model.trend isa ATrend || model.trend isa AdTrend
         b = beta[2]
     elseif model.trend isa MTrend || model.trend isa MdTrend
@@ -1029,26 +1040,34 @@ function fit_baseline(
         setting = ETSEstimationSetting()
     end
     init = isnothing(start) ? getInitial(x, model) : start
-    objective = u -> L_fun(x, model, ETSfree2θ(u, model))
     starts = [init]
     if isnothing(start)
         push!(starts, ETSParameter(ETSTuning(0.8, 0.4, 0.1, 0.9), init.z0))
     end
-    coarse = argmin(
-        Optim.minimum, [
-            optimize(objective, ETSθ2free(ETSpar2θ(par, model), model), NelderMead(), Optim.Options(iterations = 2000))
-                for par in starts
-        ]
-    )
-    polished = try
-        optimize(objective, coarse.minimizer, LBFGS(), Optim.Options(iterations = 500))
-    catch err
-        err isa AssertionError || rethrow()
-        nothing
+    # A multiplicative-error model with a positive starting level is fitted on both the
+    # log scale and the raw scale, and the fit with the lower loss is kept. The log scale
+    # avoids the flat valley towards a zero level but can fit worse elsewhere. A
+    # non-positive start allows only the raw scale.
+    scales = model.error isa MError && init.z0.L > 0 ? [true, false] : [false]
+    fits = map(scales) do log_level
+        objective = u -> L_fun(x, model, ETSfree2θ(u, model; log_level))
+        coarse = argmin(
+            Optim.minimum, [
+                optimize(objective, ETSθ2free(ETSpar2θ(par, model), model; log_level), NelderMead(), Optim.Options(iterations = 2000))
+                    for par in starts
+            ]
+        )
+        polished = try
+            optimize(objective, coarse.minimizer, LBFGS(), Optim.Options(iterations = 500))
+        catch err
+            err isa AssertionError || rethrow()
+            nothing
+        end
+        use_polished = !isnothing(polished) && Optim.minimum(polished) <= Optim.minimum(coarse)
+        res = use_polished ? polished : coarse
+        (res, ETSfree2θ(res.minimizer, model; log_level))
     end
-    use_polished = !isnothing(polished) && Optim.minimum(polished) <= Optim.minimum(coarse)
-    result = use_polished ? polished : coarse
-    estVec = ETSfree2θ(result.minimizer, model)
+    result, estVec = argmin(f -> Optim.minimum(f[1]), fits)
     original = optimize(vars -> L_fun(x, model, vars), ETSpar2θ(init, model))
     if Optim.minimum(original) < Optim.minimum(result)
         result = original
