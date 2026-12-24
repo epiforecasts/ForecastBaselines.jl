@@ -1040,29 +1040,34 @@ function fit_baseline(
         setting = ETSEstimationSetting()
     end
     init = isnothing(start) ? getInitial(x, model) : start
-    # The level of a multiplicative-error model is fitted on the log scale when it
-    # starts positive. For a negative series it stays on the raw scale.
-    log_level = model.error isa MError && init.z0.L > 0
-    objective = u -> L_fun(x, model, ETSfree2θ(u, model; log_level))
     starts = [init]
     if isnothing(start)
         push!(starts, ETSParameter(ETSTuning(0.8, 0.4, 0.1, 0.9), init.z0))
     end
-    coarse = argmin(
-        Optim.minimum, [
-            optimize(objective, ETSθ2free(ETSpar2θ(par, model), model; log_level), NelderMead(), Optim.Options(iterations = 2000))
-                for par in starts
-        ]
-    )
-    polished = try
-        optimize(objective, coarse.minimizer, LBFGS(), Optim.Options(iterations = 500))
-    catch err
-        err isa AssertionError || rethrow()
-        nothing
+    # The level of a multiplicative-error model is searched on the log scale and on the
+    # raw scale when it starts positive, and the fit with the lower loss is kept. The
+    # log scale avoids the flat valley towards a zero level, but can fit worse elsewhere.
+    # For a non-positive start only the raw scale is possible.
+    scales = model.error isa MError && init.z0.L > 0 ? [true, false] : [false]
+    fits = map(scales) do log_level
+        objective = u -> L_fun(x, model, ETSfree2θ(u, model; log_level))
+        coarse = argmin(
+            Optim.minimum, [
+                optimize(objective, ETSθ2free(ETSpar2θ(par, model), model; log_level), NelderMead(), Optim.Options(iterations = 2000))
+                    for par in starts
+            ]
+        )
+        polished = try
+            optimize(objective, coarse.minimizer, LBFGS(), Optim.Options(iterations = 500))
+        catch err
+            err isa AssertionError || rethrow()
+            nothing
+        end
+        use_polished = !isnothing(polished) && Optim.minimum(polished) <= Optim.minimum(coarse)
+        res = use_polished ? polished : coarse
+        (res, ETSfree2θ(res.minimizer, model; log_level))
     end
-    use_polished = !isnothing(polished) && Optim.minimum(polished) <= Optim.minimum(coarse)
-    result = use_polished ? polished : coarse
-    estVec = ETSfree2θ(result.minimizer, model; log_level)
+    result, estVec = argmin(f -> Optim.minimum(f[1]), fits)
     original = optimize(vars -> L_fun(x, model, vars), ETSpar2θ(init, model))
     if Optim.minimum(original) < Optim.minimum(result)
         result = original
