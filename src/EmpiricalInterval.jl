@@ -148,8 +148,8 @@ function interval_forecast(
     # Setting seed if specified
     Random.seed!(method.seed)
 
-    # Create point forecasts
-    fc_point = point_forecast(fitted, horizon)
+    all_horizons = collect(1:maximum(horizon))
+    fc_point_all = point_forecast(fitted, all_horizons)
 
     # Structure level and probabilities
     if include_median
@@ -160,7 +160,7 @@ function interval_forecast(
 
     # Compute all past forecasts here
     # In some settings we only need one horizon
-    errors = historical_forecast_errors(fitted, ifelse(method.stepwise, [1], horizon), method.min_observation)
+    errors = historical_forecast_errors(fitted, ifelse(method.stepwise, [1], all_horizons), method.min_observation)
 
     # Account for symmetry_correction here
     if method.symmetry_correction
@@ -184,21 +184,22 @@ function interval_forecast(
     clip = method.positivity_correction == :zero_floor
 
     # Generate trajectories here
-    trajectories = zeros(method.n_trajectories, maximum(horizon))
-    trajectories[:, 1] = [make_step(error_distribution[1], fc_point[1], truncated, clip) for _ in 1:method.n_trajectories]
+    trajectories = zeros(method.n_trajectories, length(all_horizons))
+    trajectories[:, 1] = [make_step(error_distribution[1], fc_point_all[1], truncated, clip) for _ in 1:method.n_trajectories]
 
-    for i in 2:maximum(horizon)
+    for i in 2:length(all_horizons)
         if method.stepwise
             trajectories[:, i] = [make_step(error_distribution[1], from, truncated, clip) for from in trajectories[:, i - 1]]
         else
-            trajectories[:, i] = [make_step(error_distribution[i], fc_point[i], truncated, clip) for _ in 1:method.n_trajectories]
+            trajectories[:, i] = [make_step(error_distribution[i], fc_point_all[i], truncated, clip) for _ in 1:method.n_trajectories]
         end
     end
 
     if method.positivity_correction == :post_clip
         trajectories[trajectories .< 0] .= 0.0
-        fc_point[fc_point .< 0] .= 0.0
+        fc_point_all[fc_point_all .< 0] .= 0.0
     end
+    fc_point = fc_point_all[horizon]
 
     # Removing the seed
     Random.seed!(nothing)
