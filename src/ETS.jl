@@ -1044,10 +1044,10 @@ function fit_baseline(
     if isnothing(start)
         push!(starts, ETSParameter(ETSTuning(0.8, 0.4, 0.1, 0.9), init.z0))
     end
-    # The level of a multiplicative-error model is searched on the log scale and on the
-    # raw scale when it starts positive, and the fit with the lower loss is kept. The
-    # log scale avoids the flat valley towards a zero level, but can fit worse elsewhere.
-    # For a non-positive start only the raw scale is possible.
+    # A multiplicative-error model with a positive starting level is fitted on both the
+    # log scale and the raw scale, and the fit with the lower loss is kept. The log scale
+    # avoids the flat valley towards a zero level but can fit worse elsewhere. A
+    # non-positive start allows only the raw scale.
     scales = model.error isa MError && init.z0.L > 0 ? [true, false] : [false]
     fits = map(scales) do log_level
         objective = u -> L_fun(x, model, ETSfree2θ(u, model; log_level))
