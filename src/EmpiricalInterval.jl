@@ -191,7 +191,7 @@ function interval_forecast(
         if method.stepwise
             trajectories[:, i] = [make_step(error_distribution[1], from, truncated, clip) for from in trajectories[:, i - 1]]
         else
-            trajectories[:, i] = [make_step(error_distribution[1], fc_point_all[i], truncated, clip) for _ in 1:method.n_trajectories]
+            trajectories[:, i] = [make_step(error_distribution[i], fc_point_all[i], truncated, clip) for _ in 1:method.n_trajectories]
         end
     end
 
