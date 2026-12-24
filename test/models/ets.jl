@@ -234,12 +234,12 @@ end
         starts = [init, ForecastBaselines.ETSParameter(ForecastBaselines.ETSTuning(0.8, 0.4, 0.1, 0.9), init.z0)]
         raw = minimum(
             Optim.minimum(
-                    optimize(
-                        u -> ForecastBaselines.L_fun(xf, model, ForecastBaselines.ETSfree2θ(u, model; log_level = false)),
-                        ForecastBaselines.ETSθ2free(ForecastBaselines.ETSpar2θ(s, model), model; log_level = false),
-                        NelderMead(), Optim.Options(iterations = 2000)
-                    )
-                ) for s in starts
+                optimize(
+                    u -> ForecastBaselines.L_fun(xf, model, ForecastBaselines.ETSfree2θ(u, model; log_level = false)),
+                    ForecastBaselines.ETSθ2free(ForecastBaselines.ETSpar2θ(s, model), model; log_level = false),
+                    NelderMead(), Optim.Options(iterations = 2000)
+                )
+            ) for s in starts
         )
         @test loss <= raw + 1.0e-6
     end
