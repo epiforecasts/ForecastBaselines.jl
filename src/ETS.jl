@@ -1040,8 +1040,6 @@ function fit_baseline(
                 for par in starts
         ]
     )
-    # The default gradient tolerance (1e-8) is rarely met for multiplicative models, whose
-    # likelihood is flat near the optimum, so the search used all its iterations.
     polished = try
         optimize(objective, coarse.minimizer, LBFGS(), Optim.Options(iterations = 500, g_abstol = 1.0e-3))
     catch err
