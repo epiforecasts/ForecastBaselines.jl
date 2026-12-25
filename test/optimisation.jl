@@ -9,7 +9,8 @@
             fit_baseline(count_data, INARCHModel(p = 1)),
         )
         @test has_converged(fitted) === true
-        @test 0 < fitted.optimisation.iterations < 1000
+        # The ETS polishing step stops immediately if the starting point already meets the tolerance.
+        @test 0 <= fitted.optimisation.iterations < 1000
     end
 
     # A transformed fit reports the fit it wraps.

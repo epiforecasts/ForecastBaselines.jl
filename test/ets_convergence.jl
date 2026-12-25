@@ -38,3 +38,16 @@ end
     )
     @test ForecastBaselines.ETSθ2par(ForecastBaselines.ETSpar2θ(par, model), model).θ.γ == 0.2
 end
+
+@testitem "Multiplicative-error ETS fits on a trending series converge" tags = [:models, :ets] begin
+    using ForecastBaselines, Random
+    Random.seed!(1)
+    n = 120
+    x = (20 .+ 0.3 .* (1:n)) .* (1 .+ 0.2 .* sin.(2π .* (1:n) ./ 12)) .* (1 .+ 0.03 .* randn(n))
+    for model in (
+            ETSModel(error = "M", trend = "A", season = "M", s = 12),
+            ETSModel(error = "M", trend = "N", season = "M", s = 12),
+        )
+        @test has_converged(fit_baseline(x, model))
+    end
+end

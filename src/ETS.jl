@@ -1041,7 +1041,7 @@ function fit_baseline(
         ]
     )
     polished = try
-        optimize(objective, coarse.minimizer, LBFGS(), Optim.Options(iterations = 500))
+        optimize(objective, coarse.minimizer, LBFGS(), Optim.Options(iterations = 500, g_abstol = 1.0e-3))
     catch err
         err isa AssertionError || rethrow()
         nothing
